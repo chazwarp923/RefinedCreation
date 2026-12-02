@@ -86,6 +86,10 @@ compare with each other, not with the table above.
 A funnel filtered on an unstackable item (a tool, potion or enchanted book), or on an item the network holds
 fewer than 64 of, always scans every slot, as in B8c.
 
+The B8 allocation figures vary by about 1.4× between runs, though every run scans the same slots. With the mixins,
+each scanned slot allocates either 56 or 80 bytes, depending on how much the JIT's escape analysis removes in that
+run's compile; with escape analysis off it is 152 bytes every time. Times are barely affected.
+
 ## Not measured
 
 - The JEI recipe-transfer stock lookup, because JEI isn't on the benchmark server. It's a single pass over the
