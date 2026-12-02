@@ -152,8 +152,15 @@ final class BridgeBenchmarks {
         // B8: a funnel or hopper with a filter pulling from the bridge: Create walks the slots until it finds one.
         net.nextTick();
         int slots = handler.getSlots();
-        ItemStack target = handler.getStackInSlot(slots / 2).copyWithCount(1);
-        helper.assertFalse(target.isEmpty(), "No item in the middle slot");
+        // ItemHelper.extract keeps scanning until it has 64, so the target must fill 64 from its own slot, or the
+        // scan runs on to the last slot. RS's slot order changes from run to run, so look for one from the middle.
+        int targetSlot = slots / 2;
+        while (targetSlot < slots && (handler.getStackInSlot(targetSlot).getMaxStackSize() < 64
+                || handler.extractItem(targetSlot, 64, true).getCount() < 64)) {
+            targetSlot++;
+        }
+        helper.assertTrue(targetSlot < slots, "No full stack after the middle slot");
+        ItemStack target = handler.getStackInSlot(targetSlot).copyWithCount(1);
         ItemStack[] found = new ItemStack[1];
         bench.measure("B8", "Filtered funnel extract (simulated), item in the middle of " + slots + " slots", 3, 20,
                 null,
@@ -170,6 +177,22 @@ final class BridgeBenchmarks {
                         true));
         helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], target),
                 "Funnel extract found " + found[0] + " instead of " + target);
+
+        // B8c: the worst case. A filter on an unstackable item (a tool, potion or enchanted book) never reaches 64,
+        // so ItemHelper.extract scans every slot wherever the item sits.
+        int unstackableSlot = 0;
+        while (unstackableSlot < slots && (handler.getStackInSlot(unstackableSlot).isEmpty()
+                || handler.getStackInSlot(unstackableSlot).getMaxStackSize() != 1)) {
+            unstackableSlot++;
+        }
+        helper.assertTrue(unstackableSlot < slots, "No unstackable item in the network");
+        ItemStack unstackable = handler.getStackInSlot(unstackableSlot).copyWithCount(1);
+        bench.measure("B8c", "Filtered funnel extract (simulated), unstackable item: scans all " + slots + " slots",
+                3, 20, null,
+                () -> found[0] = ItemHelper.extract(handler,
+                        stack -> ItemStack.isSameItemSameComponents(stack, unstackable), true));
+        helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], unstackable) && found[0].getCount() == 1,
+                "Funnel extract found " + found[0] + " instead of one " + unstackable);
         LargeNetwork.clearOutgoing(packager);
     }
 

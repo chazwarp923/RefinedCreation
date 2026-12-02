@@ -36,6 +36,12 @@ fairly with each other, since every build was measured the same way, but not wit
 Allocations are bytes per operation from the first run of each build. A dash means the benchmark didn't exist in
 that build. The baseline's W6a rebuilt the list from scratch, so it compares with both W6a and W6a1.
 
+B8 and B8b then targeted whichever item sat in the middle slot, and RS's slot order changes from run to run.
+Create's `ItemHelper.extract` keeps scanning until it has 64 items, so when that item couldn't fill 64 from its own
+slot the scan ran to the last slot and took about twice as long. The runs in this table all stopped partway (their
+allocations match), but on different items at different positions, so the B8 rows are approximate. B8 now picks
+the first item from the middle that can fill 64, and B8c measures the full scan.
+
 | ID | Operation | Baseline | main | vs baseline | Mixin branch | vs main | Alloc baseline → main → mixin |
 |---|---|---:|---:|---:|---:|---:|---|
 | N0 | Server tick, large network idle | 382 µs | 352 µs | ~ | 348 µs | ~ | n/a → n/a → n/a |
@@ -66,6 +72,19 @@ that build. The baseline's W6a rebuilt the list from scratch, so it compares wit
 | D1 | Dispatcher step: simulate + execute, 9 ingredients | 24 µs | 19 µs | 1.2× faster | 17 µs | ~ | 5.0 KB → 5.0 KB → 5.0 KB |
 | D2 | Start an RS task for 64 crafts through the dispatcher | 838 µs | 831 µs | ~ | 816 µs | ~ | 1.3 MB → 1.3 MB → 1.3 MB |
 | D3 | Server tick while RS dispatches a 64-craft task | 280 µs | 320 µs | 1.1× slower | 320 µs | ~ | n/a → n/a → n/a |
+
+### Added later
+
+Measured on 2026-11-29 on main with the mixins and the time-based warm-up, the mean of two runs' medians. These
+compare with each other, not with the table above.
+
+| ID | Operation | main + mixins | Alloc |
+|---|---|---:|---|
+| B8 | Filtered funnel extract (simulated), item in the middle of 10001 slots | 455 µs | 391 KB |
+| B8c | Filtered funnel extract (simulated), unstackable item: scans all 10001 slots | 765 µs | 548 KB |
+
+A funnel filtered on an unstackable item (a tool, potion or enchanted book), or on an item the network holds
+fewer than 64 of, always scans every slot, as in B8c.
 
 ## Not measured
 
