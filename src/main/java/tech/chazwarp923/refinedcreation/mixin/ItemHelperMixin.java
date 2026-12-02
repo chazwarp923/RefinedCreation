@@ -29,7 +29,13 @@ public abstract class ItemHelperMixin {
                                                                     @Local(argsOnly = true) Predicate<ItemStack> test) {
         if (simulate && inv instanceof NetworkItemHandler) {
             ItemStack inSlot = inv.getStackInSlot(slot);
-            if (inSlot.isEmpty() || !test.test(inSlot.copyWithCount(Math.min(amount, inSlot.getCount())))) {
+            if (inSlot.isEmpty()) {
+                return ItemStack.EMPTY;
+            }
+            // When the slot's count fits, the simulation would return an equal stack, so test the cached one
+            // (filters only read it) instead of copying it for every slot.
+            ItemStack tested = inSlot.getCount() <= amount ? inSlot : inSlot.copyWithCount(amount);
+            if (!test.test(tested)) {
                 return ItemStack.EMPTY;
             }
         }
