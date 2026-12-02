@@ -75,20 +75,27 @@ the first item from the middle that can fill 64, and B8c measures the full scan.
 
 ### Added later
 
-Measured on 2026-11-29 on main with the mixins and the time-based warm-up, the mean of two runs' medians. These
-compare with each other, not with the table above.
+Measured on 2026-12-02 on main with the mixins (`d9fcea6`) and the time-based warm-up, the mean of two runs'
+medians. These compare with each other, not with the table above. Allocations show both runs where they differed
+(see below).
 
 | ID | Operation | main + mixins | Alloc |
 |---|---|---:|---|
-| B8 | Filtered funnel extract (simulated), item in the middle of 10001 slots | 455 µs | 391 KB |
-| B8c | Filtered funnel extract (simulated), unstackable item: scans all 10001 slots | 765 µs | 548 KB |
+| B8 | Filtered funnel extract (simulated), item in the middle of 10001 slots | 350 µs | 353 KB |
+| B8b | Filtered funnel extract (simulated) after a network change | 349 µs | 237 / 353 KB |
+| B8c | Filtered funnel extract (simulated), unstackable item: scans all 10001 slots | 714 µs | 473 / 708 KB |
+
+Since `d9fcea6` the funnel filter tests the bridge's cached stack instead of a copy when the slot holds no more
+than the amount asked for, which cut these allocations by about 10%. Times were within noise of the earlier runs
+(B8 367–519 µs, B8c 740–826 µs).
 
 A funnel filtered on an unstackable item (a tool, potion or enchanted book), or on an item the network holds
 fewer than 64 of, always scans every slot, as in B8c.
 
-The B8 allocation figures vary by about 1.4× between runs, though every run scans the same slots. With the mixins,
-each scanned slot allocates either 56 or 80 bytes, depending on how much the JIT's escape analysis removes in that
-run's compile; with escape analysis off it is 152 bytes every time. Times are barely affected.
+The B8 allocation figures vary by about 1.5× between runs, though every run scans the same slots: they depend on
+how much of the mixin path's per-slot allocation the JIT's escape analysis removes in that run's compile. Before
+`d9fcea6` that was either 56 or 80 bytes per scanned slot, and 152 bytes every time with escape analysis off; it is
+now about 49 or 72 bytes. Times are barely affected.
 
 ## Not measured
 
