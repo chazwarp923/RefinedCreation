@@ -26,7 +26,7 @@ import tech.chazwarp923.refinedcreation.workbench.client.WorkbenchClientPackets;
  * ignores a payload unless that menu is still the open one.
  */
 public final class WorkbenchPackets {
-    private static final String VERSION = "2";
+    private static final String VERSION = "3";
 
     private WorkbenchPackets() {
     }
@@ -39,13 +39,17 @@ public final class WorkbenchPackets {
     }
 
     /**
-     * Server → client: the tuned network's stock, sent periodically while the menu is open.
+     * Server → client: the tuned network's whole stock, sent when the menu opens, when the workbench is retuned
+     * and when the client asks for it. Between those, {@link StockDeltaPayload}s keep it up to date.
+     *
+     * @param sequence the server's number for this list, which the next delta will be for
      */
-    public record StockPayload(int containerId, boolean tuned, List<BigItemStack> stock)
+    public record StockPayload(int containerId, int sequence, boolean tuned, List<BigItemStack> stock)
             implements CustomPacketPayload {
         public static final Type<StockPayload> TYPE = new Type<>(id("workbench_stock"));
         public static final StreamCodec<RegistryFriendlyByteBuf, StockPayload> STREAM_CODEC = StreamCodec.composite(
                 ByteBufCodecs.VAR_INT, StockPayload::containerId,
+                ByteBufCodecs.VAR_INT, StockPayload::sequence,
                 ByteBufCodecs.BOOL, StockPayload::tuned,
                 BigItemStack.STREAM_CODEC.apply(ByteBufCodecs.list()), StockPayload::stock,
                 StockPayload::new);
@@ -57,30 +61,19 @@ public final class WorkbenchPackets {
     }
 
     /**
-     * Server → client: new counts for the stock the client was last sent, entry by entry. Sent instead of a
-     * {@link StockPayload} when only counts changed, which is most of the time, at a fraction of the size.
+     * Server → client: how the stock changed since the list the client holds, which is most syncs' worth at a
+     * small fraction of the whole list's size. See {@link StockDelta}.
      */
-    public record StockCountsPayload(int containerId, int[] counts) implements CustomPacketPayload {
-        public static final Type<StockCountsPayload> TYPE = new Type<>(id("workbench_stock_counts"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, StockCountsPayload> STREAM_CODEC = StreamCodec.of(
-                (buf, payload) -> {
-                    buf.writeVarInt(payload.containerId());
-                    buf.writeVarInt(payload.counts().length);
-                    for (int count : payload.counts()) {
-                        buf.writeVarInt(count);
-                    }
-                },
-                buf -> {
-                    int containerId = buf.readVarInt();
-                    int[] counts = new int[buf.readVarInt()];
-                    for (int i = 0; i < counts.length; i++) {
-                        counts[i] = buf.readVarInt();
-                    }
-                    return new StockCountsPayload(containerId, counts);
-                });
+    public record StockDeltaPayload(int containerId, StockDelta delta) implements CustomPacketPayload {
+        public static final Type<StockDeltaPayload> TYPE = new Type<>(id("workbench_stock_delta"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, StockDeltaPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.VAR_INT, StockDeltaPayload::containerId,
+                        StockDelta.STREAM_CODEC, StockDeltaPayload::delta,
+                        StockDeltaPayload::new);
 
         @Override
-        public Type<StockCountsPayload> type() {
+        public Type<StockDeltaPayload> type() {
             return TYPE;
         }
     }
@@ -200,8 +193,8 @@ public final class WorkbenchPackets {
         // is actually handled on the client.
         registrar.playToClient(StockPayload.TYPE, StockPayload.STREAM_CODEC,
                 (payload, context) -> WorkbenchClientPackets.handleStock(payload));
-        registrar.playToClient(StockCountsPayload.TYPE, StockCountsPayload.STREAM_CODEC,
-                (payload, context) -> WorkbenchClientPackets.handleStockCounts(payload));
+        registrar.playToClient(StockDeltaPayload.TYPE, StockDeltaPayload.STREAM_CODEC,
+                (payload, context) -> WorkbenchClientPackets.handleStockDelta(payload));
         registrar.playToClient(StatusPayload.TYPE, StatusPayload.STREAM_CODEC,
                 (payload, context) -> WorkbenchClientPackets.handleStatus(payload));
         registrar.playToServer(StockRequestPayload.TYPE, StockRequestPayload.STREAM_CODEC, (payload, context) ->

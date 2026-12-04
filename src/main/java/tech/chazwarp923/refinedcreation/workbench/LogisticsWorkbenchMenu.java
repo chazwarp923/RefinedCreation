@@ -32,7 +32,7 @@ import net.neoforged.neoforge.items.SlotItemHandler;
 import net.neoforged.neoforge.network.PacketDistributor;
 import tech.chazwarp923.refinedcreation.registry.ModMenus;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StatusPayload;
-import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockCountsPayload;
+import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockDeltaPayload;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockPayload;
 
 /**
@@ -88,6 +88,7 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
     // Client-side state.
     private List<BigItemStack> stock = List.of();
     private int stockVersion;
+    private int stockSequence = -1;
     private boolean tuned;
     private String deliveryAddress;
     private String returnAddress;
@@ -103,6 +104,8 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
     @Nullable
     private StockSnapshot lastSentStock;
     private boolean lastSentTuned;
+    /** The number of the stock list the client holds, so it can tell whether a delta is for that list. */
+    private int sentSequence;
 
     /**
      * Server-side constructor.
@@ -307,49 +310,34 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
         lastStockSync = player.level().getGameTime();
         InventorySummary summary = workbench.getNetworkStock(false);
         boolean tuned = workbench.getFrequency() != null;
-        StockChange change = force || tuned != lastSentTuned ? StockChange.ITEMS
-                : compareStock(summary, lastSentStock);
-        switch (change) {
-            case SAME -> {
-            }
-            case COUNTS -> {
-                // The client already has these items in this order; it only needs the new counts.
-                lastSentStock = lastSentStock.withCounts(summary);
-                PacketDistributor.sendToPlayer(serverPlayer,
-                        new StockCountsPayload(containerId, lastSentStock.counts()));
-            }
-            case ITEMS -> {
-                lastSentStock = snapshotStock(summary);
-                lastSentTuned = tuned;
-                PacketDistributor.sendToPlayer(serverPlayer,
-                        new StockPayload(containerId, tuned, lastSentStock.stacks()));
-            }
+        if (force || tuned != lastSentTuned || lastSentStock == null) {
+            lastSentStock = snapshotStock(summary);
+            lastSentTuned = tuned;
+            sentSequence++;
+            PacketDistributor.sendToPlayer(serverPlayer,
+                    new StockPayload(containerId, sentSequence, tuned, lastSentStock.stacks()));
+            return;
+        }
+        StockDelta.Result result = StockDelta.compute(summary, lastSentStock);
+        lastSentStock = result.stock();
+        if (!result.delta().isEmpty()) {
+            // The client applies this to the list it holds, numbered sentSequence, and then holds the next one.
+            PacketDistributor.sendToPlayer(serverPlayer,
+                    new StockDeltaPayload(containerId, result.delta().withSequence(sentSequence)));
+            sentSequence++;
         }
     }
 
     /**
-     * How the network's stock differs from what the client was last sent.
-     */
-    public enum StockChange {
-        /** Nothing to send. */
-        SAME,
-        /** The same items in the same order, but some counts differ: a {@link StockCountsPayload} will do. */
-        COUNTS,
-        /** Items came, went or moved: the client needs the whole list. */
-        ITEMS
-    }
-
-    /**
-     * What a stock sync sent: the stack list for the packet, copied because Create can change a cached summary
-     * after returning it, and the stacks it was copied from, to recognise them on the next sync.
+     * What the client was last sent, in the client's order: copies of the stacks, because Create can change a
+     * cached summary after returning it, and the summary stacks they were matched to, which the next sync usually
+     * gets back as the same objects.
      */
     public static final class StockSnapshot {
         private final List<BigItemStack> stacks;
         private final List<ItemStack> sources;
-        @Nullable
-        private InventorySummary summary;
 
-        private StockSnapshot(List<BigItemStack> stacks, List<ItemStack> sources) {
+        StockSnapshot(List<BigItemStack> stacks, List<ItemStack> sources) {
             this.stacks = stacks;
             this.sources = sources;
         }
@@ -358,44 +346,8 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
             return stacks;
         }
 
-        /**
-         * @return every entry's count, in order
-         */
-        public int[] counts() {
-            int[] counts = new int[stacks.size()];
-            for (int i = 0; i < counts.length; i++) {
-                counts[i] = stacks.get(i).count;
-            }
-            return counts;
-        }
-
-        /**
-         * @param current a stock with the same items in the same order, as {@link StockChange#COUNTS} found
-         * @return this snapshot with the counts of {@code current}, sharing the copied stacks
-         */
-        public StockSnapshot withCounts(InventorySummary current) {
-            List<BigItemStack> entries = current.getStacks();
-            List<BigItemStack> updated = new ArrayList<>(entries.size());
-            List<ItemStack> newSources = new ArrayList<>(entries.size());
-            for (int i = 0; i < entries.size(); i++) {
-                BigItemStack sent = stacks.get(i);
-                int count = entries.get(i).count;
-                updated.add(count == sent.count ? sent : new BigItemStack(sent.stack, count));
-                newSources.add(entries.get(i).stack);
-            }
-            return new StockSnapshot(updated, newSources);
-        }
-
-        /**
-         * @return the sent stock as a summary, for looking items up by stack. Built on first use, because
-         * comparing in order usually settles the question without it.
-         */
-        private InventorySummary summary() {
-            if (summary == null) {
-                summary = new InventorySummary();
-                summary.addAllBigItemStacks(stacks);
-            }
-            return summary;
+        List<ItemStack> sources() {
+            return sources;
         }
     }
 
@@ -408,67 +360,6 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
             sources.add(entry.stack);
         }
         return new StockSnapshot(stacks, sources);
-    }
-
-    /**
-     * @return whether {@code current} holds exactly the items and counts of {@code previous}
-     */
-    public static boolean isSameStock(InventorySummary current, @Nullable StockSnapshot previous) {
-        return compareStock(current, previous) == StockChange.SAME;
-    }
-
-    /**
-     * @return how {@code current} differs from {@code previous}
-     */
-    public static StockChange compareStock(InventorySummary current, @Nullable StockSnapshot previous) {
-        if (previous == null) {
-            return StockChange.ITEMS;
-        }
-        List<BigItemStack> stacks = current.getStacks();
-        if (stacks.size() != previous.stacks.size()) {
-            return StockChange.ITEMS;
-        }
-        // The network lists its stock in the same order from one sync to the next, so compare position by
-        // position. The same stack object needs no component comparison.
-        boolean countsChanged = false;
-        for (int i = 0; i < stacks.size(); i++) {
-            BigItemStack entry = stacks.get(i);
-            BigItemStack sent = previous.stacks.get(i);
-            if (entry.stack != previous.sources.get(i)
-                    && !ItemStack.isSameItemSameComponents(entry.stack, sent.stack)) {
-                return isSameStockInAnyOrder(stacks, previous) ? StockChange.SAME : StockChange.ITEMS;
-            }
-            countsChanged |= entry.count != sent.count;
-        }
-        return countsChanged ? StockChange.COUNTS : StockChange.SAME;
-    }
-
-    /**
-     * Applies a {@link StockCountsPayload} to the stock it was computed against.
-     *
-     * @return the new stock, sharing the stacks of {@code stock}, or {@code null} if the counts don't fit it
-     */
-    @Nullable
-    public static List<BigItemStack> applyCounts(List<BigItemStack> stock, int[] counts) {
-        if (stock.size() != counts.length) {
-            return null;
-        }
-        List<BigItemStack> updated = new ArrayList<>(counts.length);
-        for (int i = 0; i < counts.length; i++) {
-            BigItemStack entry = stock.get(i);
-            updated.add(entry.count == counts[i] ? entry : new BigItemStack(entry.stack, counts[i]));
-        }
-        return updated;
-    }
-
-    private static boolean isSameStockInAnyOrder(List<BigItemStack> stacks, StockSnapshot previous) {
-        InventorySummary sent = previous.summary();
-        for (BigItemStack entry : stacks) {
-            if (sent.getCountOf(entry.stack) != entry.count) {
-                return false;
-            }
-        }
-        return true;
     }
 
     public BlockPos getPos() {
@@ -521,10 +412,29 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
 
     // --- Client state ----------------------------------------------------------------------------------------
 
-    public void receiveStock(boolean tuned, List<BigItemStack> stock) {
+    /**
+     * @param sequence the server's number for this list, which deltas must be for, or -1 if it's not from this
+     *                 menu's server side (a remembered list shown while the real one is on its way)
+     */
+    public void receiveStock(boolean tuned, List<BigItemStack> stock, int sequence) {
         this.tuned = tuned;
         this.stock = stock;
+        this.stockSequence = sequence;
         stockVersion++;
+    }
+
+    /**
+     * @return the server's number for the stock list shown, or -1 if a delta can't be applied to it
+     */
+    public int getStockSequence() {
+        return stockSequence;
+    }
+
+    /**
+     * Stops deltas applying to the stock shown, while the whole stock is on its way.
+     */
+    public void forgetStockSequence() {
+        stockSequence = -1;
     }
 
     public void receiveStatus(Component status) {

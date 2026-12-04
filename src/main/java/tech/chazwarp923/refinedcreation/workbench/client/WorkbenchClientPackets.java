@@ -12,7 +12,7 @@ import net.minecraft.world.entity.player.Player;
 import net.neoforged.neoforge.network.PacketDistributor;
 import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchMenu;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StatusPayload;
-import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockCountsPayload;
+import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockDeltaPayload;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockPayload;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockRequestPayload;
 
@@ -29,8 +29,6 @@ public final class WorkbenchClientPackets {
     private static GlobalPos lastStockSource;
     private static List<BigItemStack> lastStock = List.of();
     private static boolean lastTuned;
-    /** The menu the server last sent a whole stock list to, which count updates must be for. */
-    private static int lastStockContainer = -1;
 
     private WorkbenchClientPackets() {
     }
@@ -38,31 +36,37 @@ public final class WorkbenchClientPackets {
     public static void handleStock(StockPayload payload) {
         LogisticsWorkbenchMenu menu = openMenu(payload.containerId());
         if (menu != null) {
-            menu.receiveStock(payload.tuned(), payload.stock());
+            menu.receiveStock(payload.tuned(), payload.stock(), payload.sequence());
             lastStockSource = source(menu);
             lastStock = payload.stock();
             lastTuned = payload.tuned();
-            lastStockContainer = payload.containerId();
         }
     }
 
     /**
-     * Applies new counts to the stock this menu was last sent. The stacks stay the same objects, which the
-     * screen's stock list recognises cheaply. If the counts don't fit, asks for the whole stock again.
+     * Applies a stock delta to the list this menu holds. Unchanged entries stay the same objects, which the
+     * screen's stock list recognises cheaply. If the delta is for another list, or doesn't fit this one, asks
+     * for the whole stock again and ignores deltas until it arrives.
      */
-    public static void handleStockCounts(StockCountsPayload payload) {
+    public static void handleStockDelta(StockDeltaPayload payload) {
         LogisticsWorkbenchMenu menu = openMenu(payload.containerId());
         if (menu == null) {
             return;
         }
-        List<BigItemStack> updated = lastStockContainer == payload.containerId()
-                ? LogisticsWorkbenchMenu.applyCounts(menu.getStock(), payload.counts())
+        int sequence = menu.getStockSequence();
+        if (sequence < 0) {
+            // Already waiting for the whole stock.
+            return;
+        }
+        List<BigItemStack> updated = payload.delta().sequence() == sequence
+                ? payload.delta().apply(menu.getStock())
                 : null;
         if (updated == null) {
+            menu.forgetStockSequence();
             PacketDistributor.sendToServer(new StockRequestPayload(menu.containerId));
             return;
         }
-        menu.receiveStock(menu.isTuned(), updated);
+        menu.receiveStock(menu.isTuned(), updated, sequence + 1);
         lastStock = updated;
     }
 
@@ -73,7 +77,7 @@ public final class WorkbenchClientPackets {
     public static void onScreenOpened(LogisticsWorkbenchMenu menu) {
         GlobalPos source = source(menu);
         if (menu.getStockVersion() == 0 && source != null && source.equals(lastStockSource)) {
-            menu.receiveStock(lastTuned, lastStock);
+            menu.receiveStock(lastTuned, lastStock, -1);
         }
         PacketDistributor.sendToServer(new StockRequestPayload(menu.containerId));
     }

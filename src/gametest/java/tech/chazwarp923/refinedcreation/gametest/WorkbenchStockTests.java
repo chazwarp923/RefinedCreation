@@ -1,6 +1,7 @@
 package tech.chazwarp923.refinedcreation.gametest;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -23,12 +24,12 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import tech.chazwarp923.refinedcreation.ClientConfig.WorkbenchSort;
 import tech.chazwarp923.refinedcreation.RefinedCreation;
 import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchMenu;
-import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchMenu.StockChange;
 import tech.chazwarp923.refinedcreation.workbench.StockView;
-import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockCountsPayload;
+import tech.chazwarp923.refinedcreation.workbench.StockDelta;
+import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockDeltaPayload;
 
 /**
- * The workbench's stock list: searching and sorting a large stock, and skipping stock syncs that change nothing.
+ * The workbench's stock list: searching and sorting a large stock, and syncing only how the stock changed.
  */
 @GameTestHolder(RefinedCreation.MODID)
 @PrefixGameTestTemplate(false)
@@ -76,35 +77,6 @@ public class WorkbenchStockTests {
     }
 
     /**
-     * A periodic stock sync is skipped only if every item and count matches what was last sent.
-     */
-    @GameTest(template = "empty_6x3x3")
-    public static void unchangedStockIsNotResent(GameTestHelper helper) {
-        LogisticsWorkbenchMenu.StockSnapshot sent = LogisticsWorkbenchMenu.snapshotStock(
-                summary(new ItemStack(Items.DIAMOND), 10, new ItemStack(Items.IRON_INGOT), 5));
-
-        helper.assertFalse(LogisticsWorkbenchMenu.isSameStock(
-                summary(new ItemStack(Items.DIAMOND), 10, new ItemStack(Items.IRON_INGOT), 5), null),
-                "Nothing sent yet");
-        helper.assertTrue(LogisticsWorkbenchMenu.isSameStock(
-                summary(new ItemStack(Items.DIAMOND), 10, new ItemStack(Items.IRON_INGOT), 5), sent),
-                "Same items and counts in the same order");
-        helper.assertTrue(LogisticsWorkbenchMenu.isSameStock(
-                summary(new ItemStack(Items.IRON_INGOT), 5, new ItemStack(Items.DIAMOND), 10), sent),
-                "Same items and counts in another order");
-        helper.assertFalse(LogisticsWorkbenchMenu.isSameStock(
-                summary(new ItemStack(Items.DIAMOND), 11, new ItemStack(Items.IRON_INGOT), 5), sent),
-                "A count changed");
-        helper.assertFalse(LogisticsWorkbenchMenu.isSameStock(
-                summary(new ItemStack(Items.DIAMOND), 10, new ItemStack(Items.GOLD_INGOT), 5), sent),
-                "An item was swapped");
-        helper.assertFalse(LogisticsWorkbenchMenu.isSameStock(
-                summary(new ItemStack(Items.DIAMOND), 10, ItemStack.EMPTY, 0), sent),
-                "An item ran out");
-        helper.succeed();
-    }
-
-    /**
      * The view reuses the previous update's names and order, so after every kind of update it must show exactly
      * what a fresh view of the same stock shows: counts that change the order, items that run out or arrive, and
      * a change of sort.
@@ -147,53 +119,127 @@ public class WorkbenchStockTests {
     }
 
     /**
-     * A sync where only counts changed sends just the counts, which the client applies to the stacks it has. A
-     * change of items still sends the whole list, and counts that don't fit the client's list are refused.
+     * A periodic stock sync sends only how the stock changed since the list the client holds: nothing when only
+     * the order changed, counts for changed counts, and the entries that came or went. Applied on the client, the
+     * delta must give exactly the list the server remembers sending.
      */
     @GameTest(template = "empty_6x3x3")
-    public static void countChangesSendOnlyCounts(GameTestHelper helper) {
-        LogisticsWorkbenchMenu.StockSnapshot sent = LogisticsWorkbenchMenu.snapshotStock(
-                summary(new ItemStack(Items.DIAMOND), 10, new ItemStack(Items.IRON_INGOT), 5));
-        helper.assertTrue(LogisticsWorkbenchMenu.compareStock(
-                        summary(new ItemStack(Items.DIAMOND), 10, new ItemStack(Items.IRON_INGOT), 5), sent)
-                == StockChange.SAME, "Nothing changed");
-        helper.assertTrue(LogisticsWorkbenchMenu.compareStock(
-                        summary(new ItemStack(Items.DIAMOND), 10, new ItemStack(Items.GOLD_INGOT), 5), sent)
-                == StockChange.ITEMS, "An item was swapped");
-        helper.assertTrue(LogisticsWorkbenchMenu.compareStock(
-                        summary(new ItemStack(Items.DIAMOND), 10, ItemStack.EMPTY, 0), sent)
-                == StockChange.ITEMS, "An item ran out");
-
-        InventorySummary changed = summary(new ItemStack(Items.DIAMOND), 12, new ItemStack(Items.IRON_INGOT), 5);
-        helper.assertTrue(LogisticsWorkbenchMenu.compareStock(changed, sent) == StockChange.COUNTS,
-                "Only a count changed");
-        LogisticsWorkbenchMenu.StockSnapshot next = sent.withCounts(changed);
-        helper.assertTrue(LogisticsWorkbenchMenu.compareStock(changed, next) == StockChange.SAME,
-                "The updated snapshot should match the stock it was updated to");
-
-        // The counts survive the packet, and the client's list keeps its stack objects.
-        RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(),
-                helper.getLevel().registryAccess());
-        StockCountsPayload.STREAM_CODEC.encode(buf, new StockCountsPayload(3, next.counts()));
-        StockCountsPayload received = StockCountsPayload.STREAM_CODEC.decode(buf);
-        buf.release();
-        List<BigItemStack> client = LogisticsWorkbenchMenu.applyCounts(sent.stacks(), received.counts());
-        helper.assertTrue(received.containerId() == 3 && client != null && client.size() == 2,
-                "Counts did not apply");
-        for (int i = 0; i < client.size(); i++) {
-            helper.assertTrue(client.get(i).stack == sent.stacks().get(i).stack, "Entry " + i + " got a new stack");
-            int expected = client.get(i).stack.is(Items.DIAMOND) ? 12 : 5;
-            helper.assertTrue(client.get(i).count == expected, "Entry " + i + " has count " + client.get(i).count);
+    public static void stockDeltaSendsOnlyChanges(GameTestHelper helper) {
+        // Variants of one item, which the summary lists in the order they were added.
+        List<BigItemStack> base = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            base.add(new BigItemStack(note("Note " + i), i + 1));
         }
-        helper.assertTrue(LogisticsWorkbenchMenu.applyCounts(sent.stacks(), new int[] {1, 2, 3}) == null,
-                "Counts for a different list must be refused");
+        LogisticsWorkbenchMenu.StockSnapshot sent = LogisticsWorkbenchMenu.snapshotStock(summaryOf(base));
+
+        assertDelta(helper, sent, copyOf(base), new int[0], new int[0], 0, "same stock, new stack objects");
+        List<BigItemStack> reversed = copyOf(base);
+        java.util.Collections.reverse(reversed);
+        assertDelta(helper, sent, reversed, new int[0], new int[0], 0, "same stock in reverse order");
+
+        List<BigItemStack> recounted = copyOf(base);
+        recounted.set(5, new BigItemStack(recounted.get(5).stack, 600));
+        assertDelta(helper, sent, recounted, new int[0], new int[] {5}, 0, "a count changed");
+
+        List<BigItemStack> swapped = copyOf(base);
+        swapped.set(10, new BigItemStack(note("Swapped"), 7));
+        assertDelta(helper, sent, swapped, new int[] {10}, new int[0], 1, "an item was swapped");
+
+        List<BigItemStack> ranOut = copyOf(base);
+        ranOut.remove(3);
+        assertDelta(helper, sent, ranOut, new int[] {3}, new int[0], 0, "an item ran out");
+
+        List<BigItemStack> drained = copyOf(base);
+        drained.subList(5, 17).clear();
+        assertDelta(helper, sent, drained, new int[] {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, new int[0], 0,
+                "12 neighbouring items ran out");
+
+        List<BigItemStack> inserted = copyOf(base);
+        inserted.add(12, new BigItemStack(note("Arrived"), 3));
+        inserted.set(21, new BigItemStack(inserted.get(21).stack, 900));
+        assertDelta(helper, sent, inserted, new int[0], new int[] {20}, 1, "an item arrived mid-list");
+
+        List<BigItemStack> moved = copyOf(base);
+        moved.add(moved.remove(0));
+        moved.add(0, moved.remove(28));
+        assertDelta(helper, sent, moved, new int[0], new int[0], 0, "items moved further than the lookahead");
         helper.succeed();
     }
 
-    private static InventorySummary summary(ItemStack first, int firstCount, ItemStack second, int secondCount) {
+    /**
+     * The client refuses a delta that can't be for the list it holds, and then asks for the whole stock.
+     */
+    @GameTest(template = "empty_6x3x3")
+    public static void stockDeltaRefusesWhatDoesntFit(GameTestHelper helper) {
+        List<BigItemStack> stock = List.of(new BigItemStack(note("A"), 1), new BigItemStack(note("B"), 2),
+                new BigItemStack(note("C"), 3));
+        helper.assertTrue(new StockDelta(1, new int[] {3}, new int[0], new int[0], List.of()).apply(stock) == null,
+                "A removed index past the end");
+        helper.assertTrue(new StockDelta(1, new int[0], new int[] {2, 1}, new int[] {5, 5}, List.of())
+                .apply(stock) == null, "Changed indices out of order");
+        helper.assertTrue(new StockDelta(1, new int[] {1}, new int[] {1}, new int[] {5}, List.of())
+                .apply(stock) == null, "An entry both removed and recounted");
+        List<BigItemStack> applied = new StockDelta(1, new int[] {0}, new int[] {2}, new int[] {9}, List.of())
+                .apply(stock);
+        helper.assertTrue(applied != null && applied.size() == 2 && applied.get(0) == stock.get(1)
+                && applied.get(1).count == 9, "A delta that fits: " + applied);
+        helper.succeed();
+    }
+
+    private static void assertDelta(GameTestHelper helper, LogisticsWorkbenchMenu.StockSnapshot sent,
+                                    List<BigItemStack> now, int[] removed, int[] changed, int added, String what) {
+        InventorySummary current = summaryOf(now);
+        StockDelta.Result result = StockDelta.compute(current, sent);
+        StockDelta delta = result.delta().withSequence(4);
+        helper.assertTrue(Arrays.equals(delta.removed(), removed) && Arrays.equals(delta.changedIdx(), changed)
+                        && delta.added().size() == added,
+                String.format("%s: expected removed %s, changed %s, %d added; got %s, %s, %d", what,
+                        Arrays.toString(removed), Arrays.toString(changed), added, Arrays.toString(delta.removed()),
+                        Arrays.toString(delta.changedIdx()), delta.added().size()));
+
+        // Through the packet and onto the client's list, which must end up as the server remembers it.
+        RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(),
+                helper.getLevel().registryAccess());
+        StockDeltaPayload.STREAM_CODEC.encode(buf, new StockDeltaPayload(3, delta));
+        StockDeltaPayload received = StockDeltaPayload.STREAM_CODEC.decode(buf);
+        buf.release();
+        helper.assertTrue(received.containerId() == 3 && received.delta().sequence() == 4,
+                what + ": the packet lost its container or sequence");
+        List<BigItemStack> client = received.delta().apply(sent.stacks());
+        List<BigItemStack> server = result.stock().stacks();
+        helper.assertTrue(client != null && client.size() == server.size() && client.size() == now.size(),
+                what + ": client has " + (client == null ? "nothing" : client.size()) + " entries, server "
+                        + server.size() + ", network " + now.size());
+        for (int i = 0; i < client.size(); i++) {
+            helper.assertTrue(ItemStack.isSameItemSameComponents(client.get(i).stack, server.get(i).stack)
+                    && client.get(i).count == server.get(i).count, what + ": client and server differ at " + i);
+            helper.assertTrue(current.getCountOf(client.get(i).stack) == client.get(i).count,
+                    what + ": client shows " + client.get(i).count + " of " + client.get(i).stack);
+        }
+        // Nothing changes on the next sync.
+        helper.assertTrue(StockDelta.compute(current, result.stock()).delta().isEmpty(),
+                what + ": the next sync of the same stock wasn't empty");
+    }
+
+    private static ItemStack note(String name) {
+        ItemStack stack = new ItemStack(Items.PAPER);
+        stack.set(DataComponents.CUSTOM_NAME, Component.literal(name));
+        return stack;
+    }
+
+    private static List<BigItemStack> copyOf(List<BigItemStack> stock) {
+        List<BigItemStack> copy = new ArrayList<>();
+        for (BigItemStack entry : stock) {
+            copy.add(new BigItemStack(entry.stack.copy(), entry.count));
+        }
+        return copy;
+    }
+
+    private static InventorySummary summaryOf(List<BigItemStack> stock) {
         InventorySummary summary = new InventorySummary();
-        summary.add(first, firstCount);
-        summary.add(second, secondCount);
+        for (BigItemStack entry : stock) {
+            summary.add(entry.stack, entry.count);
+        }
         return summary;
     }
 

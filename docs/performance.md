@@ -97,6 +97,32 @@ how much of the mixin path's per-slot allocation the JIT's escape analysis remov
 `d9fcea6` that was either 56 or 80 bytes per scanned slot, and 152 bytes every time with escape analysis off; it is
 now about 49 or 72 bytes. Times are barely affected.
 
+### Workbench stock sync by delta (network protocol 3)
+
+The workbench used to resend its whole stock list whenever an item type came or went, and every count when only
+counts changed. It now sends a delta against the list the client holds: the entries removed, the counts changed
+and the new entries. The whole list is still sent when the screen opens, when the workbench is retuned, and when
+the client finds a delta doesn't fit what it holds.
+
+Measured on 2026-12-03, the mean of two runs' medians. "Before" is the protocol 2 behaviour measured the same
+day: a full resend, or for W2c the counts packet.
+
+| ID | Stock change | Before (server) | Delta (server) | Before (client) | Delta (client) | Packet before → delta |
+|---|---|---:|---:|---:|---:|---|
+| W1 | None (nothing is sent) | 220 µs | 220 µs | | | |
+| W2c | One count in ten | 615 µs | 382 µs | | | 18 KB → 2.6 KB |
+| W2d1 | One item type added | 2.28 ms | 411 µs | 2.15 ms | 34 µs | 156 KB → 20 B |
+| W2d2 | One item type removed | 2.19 ms | 427 µs | 2.15 ms | 35 µs | 156 KB → 6 B |
+| W2d3 | 10 types added, 10 removed, one count in ten | 2.33 ms | 446 µs | 2.15 ms | 56 µs | 156 KB → 2.8 KB |
+
+The client figure before is decoding the whole list (W2b). Applying a delta keeps the client's unchanged entries
+as the same objects, so the stock list on screen updates as cheaply as after a counts packet (W6a2, 1.39 ms with
+a re-sort by count).
+
+The server matches entries by walking the old and new lists together, looking up to 8 entries ahead (or, a few
+times per sync, 256) to realign after types come or go, and falls back to hashing only for entries it can't
+pair. A first version that hashed everything after the first difference took 1.5–1.7 ms per sync.
+
 ## Not measured
 
 - The JEI recipe-transfer stock lookup, because JEI isn't on the benchmark server. It's a single pass over the

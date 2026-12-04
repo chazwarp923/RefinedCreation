@@ -1,7 +1,10 @@
 package tech.chazwarp923.refinedcreation.gametest.bench;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.refinedmods.refinedstorage.api.core.Action;
 import com.refinedmods.refinedstorage.api.storage.Actor;
@@ -11,6 +14,7 @@ import com.simibubi.create.content.logistics.packager.InventorySummary;
 import com.simibubi.create.content.logistics.packagerLink.LogisticsManager;
 
 import io.netty.buffer.Unpooled;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -24,7 +28,7 @@ import tech.chazwarp923.refinedcreation.ClientConfig.WorkbenchSort;
 import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchBlockEntity;
 import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchMenu;
 import tech.chazwarp923.refinedcreation.workbench.StockView;
-import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockCountsPayload;
+import tech.chazwarp923.refinedcreation.workbench.StockDelta;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockPayload;
 
 /**
@@ -41,10 +45,10 @@ final class WorkbenchBenchmarks {
         InventorySummary summary = workbench.getNetworkStock(false);
         LogisticsWorkbenchMenu.StockSnapshot sent = LogisticsWorkbenchMenu.snapshotStock(summary);
 
-        // W1: twice a second per open workbench, the menu checks whether the stock changed.
+        // W1: twice a second per open workbench, the menu works out how the stock changed: here, not at all.
         boolean[] same = new boolean[1];
         bench.measure("W1", "Stock sync check, stock unchanged", 10, 100, null,
-                () -> same[0] = LogisticsWorkbenchMenu.isSameStock(summary, sent));
+                () -> same[0] = StockDelta.compute(summary, sent).delta().isEmpty());
         helper.assertTrue(same[0], "Unchanged stock was reported as changed");
         // The same, after the network summary was rebuilt: the stacks are new objects with the same contents.
         InventorySummary[] rebuilt = new InventorySummary[1];
@@ -55,10 +59,10 @@ final class WorkbenchBenchmarks {
                     LogisticsManager.SUMMARIES.invalidateAll();
                     rebuilt[0] = workbench.getNetworkStock(false);
                 },
-                () -> same[0] = LogisticsWorkbenchMenu.isSameStock(rebuilt[0], sent));
+                () -> same[0] = StockDelta.compute(rebuilt[0], sent).delta().isEmpty());
         helper.assertTrue(same[0], "Rebuilt but unchanged stock was reported as changed");
 
-        // W2: when it did change, the menu copies the stock and sends it all.
+        // W2: the whole list, sent when the menu opens, when it's retuned or when the client asks.
         int[] bytes = new int[1];
         bench.measure("W2", "Stock sync send: copy + encode " + summary.getStacks().size() + " entries", 5, 30,
                 null,
@@ -66,13 +70,13 @@ final class WorkbenchBenchmarks {
                     LogisticsWorkbenchMenu.StockSnapshot snapshot = LogisticsWorkbenchMenu.snapshotStock(summary);
                     RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(),
                             net.level().registryAccess());
-                    StockPayload.STREAM_CODEC.encode(buf, new StockPayload(0, true, snapshot.stacks()));
+                    StockPayload.STREAM_CODEC.encode(buf, new StockPayload(0, 0, true, snapshot.stacks()));
                     bytes[0] = buf.writerIndex();
                     buf.release();
                 });
         bench.note("Workbench stock packet size", String.format("%,d bytes", bytes[0]));
 
-        // W2c: most syncs only change counts, and then only the counts are sent.
+        // W2c: most syncs only change counts, and then only the changed counts are sent.
         // One in ten item types gains an item on the network, as the network would rebuild it.
         List<ItemResource> topped = new ArrayList<>();
         for (int i = 0; i < summary.getStacks().size(); i += 10) {
@@ -88,24 +92,25 @@ final class WorkbenchBenchmarks {
         topped.forEach(resource -> net.storage().extract(resource, 1, Action.EXECUTE, Actor.EMPTY));
         net.nextTick();
         LogisticsManager.SUMMARIES.invalidateAll();
-        LogisticsWorkbenchMenu.StockChange[] change = new LogisticsWorkbenchMenu.StockChange[1];
-        int[][] counts = new int[1][];
-        bench.measure("W2c", "Stock sync send, counts only: compare + encode", 5, 50, null,
+        StockDelta[] countsDelta = new StockDelta[1];
+        bench.measure("W2c", "Stock sync send, counts only: delta + encode", 5, 50, null,
                 () -> {
-                    change[0] = LogisticsWorkbenchMenu.compareStock(recounted, sent);
-                    counts[0] = sent.withCounts(recounted).counts();
+                    countsDelta[0] = StockDelta.compute(recounted, sent).delta();
                     RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(),
                             net.level().registryAccess());
-                    StockCountsPayload.STREAM_CODEC.encode(buf, new StockCountsPayload(0, counts[0]));
+                    StockDelta.STREAM_CODEC.encode(buf, countsDelta[0]);
                     bytes[0] = buf.writerIndex();
                     buf.release();
                 });
-        helper.assertTrue(change[0] == LogisticsWorkbenchMenu.StockChange.COUNTS,
-                "A counts-only change was classed as " + change[0]);
-        bench.note("Workbench counts packet size", String.format("%,d bytes", bytes[0]));
+        helper.assertTrue(countsDelta[0].removed().length == 0 && countsDelta[0].added().isEmpty()
+                        && countsDelta[0].changedIdx().length == topped.size(),
+                "A counts-only change gave " + countsDelta[0].removed().length + " removed, "
+                        + countsDelta[0].added().size() + " added, " + countsDelta[0].changedIdx().length
+                        + " recounted of " + topped.size());
+        bench.note("Workbench counts-only delta size", String.format("%,d bytes", bytes[0]));
 
         RegistryFriendlyByteBuf encoded = new RegistryFriendlyByteBuf(Unpooled.buffer(), net.level().registryAccess());
-        StockPayload.STREAM_CODEC.encode(encoded, new StockPayload(0, true, sent.stacks()));
+        StockPayload.STREAM_CODEC.encode(encoded, new StockPayload(0, 0, true, sent.stacks()));
         List<BigItemStack> received = new ArrayList<>();
         bench.measure("W2b", "Stock packet decode (client)", 5, 30, null,
                 () -> {
@@ -116,6 +121,36 @@ final class WorkbenchBenchmarks {
                     buf.release();
                 });
         helper.assertTrue(received.size() == sent.stacks().size(), "Decoded " + received.size() + " entries");
+
+        // W2d: when item types come or go, the delta (removed, recounted and new entries) against the whole list.
+        // Named variants are plain stored types, never craftables.
+        List<ItemResource> named = new ArrayList<>();
+        for (BigItemStack entry : sent.stacks()) {
+            if (entry.stack.has(DataComponents.CUSTOM_NAME) && entry.count < BigItemStack.INF) {
+                named.add(ItemResource.ofItemStack(entry.stack));
+            }
+        }
+        List<ItemResource> newTypes = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            ItemStack stack = new ItemStack(Items.STONE);
+            stack.set(DataComponents.CUSTOM_NAME, Component.literal("Delta " + i));
+            newTypes.add(ItemResource.ofItemStack(stack));
+        }
+        deltaScenario(net, bench, workbench, sent, "W2d1", "one item type added", newTypes.subList(0, 1), List.of(),
+                List.of());
+        deltaScenario(net, bench, workbench, sent, "W2d2", "one item type removed", List.of(),
+                named.subList(named.size() / 2, named.size() / 2 + 1), List.of());
+        List<ItemResource> removedTypes = named.subList(named.size() / 2, named.size() / 2 + 10);
+        List<ItemResource> bumped = new ArrayList<>();
+        for (int i = 0; i < sent.stacks().size(); i += 10) {
+            BigItemStack entry = sent.stacks().get(i);
+            ItemResource resource = ItemResource.ofItemStack(entry.stack);
+            if (entry.count < BigItemStack.INF && !removedTypes.contains(resource)) {
+                bumped.add(resource);
+            }
+        }
+        deltaScenario(net, bench, workbench, sent, "W2d3", "10 types added, 10 removed, 1 in 10 recounted",
+                newTypes, removedTypes, bumped);
 
         // W3: ordering one item from the stock list.
         Component[] status = new Component[1];
@@ -178,22 +213,24 @@ final class WorkbenchBenchmarks {
         helper.assertTrue(shown[0].equals(fresh), "An updated stock list differs from a fresh one");
         bench.measure("W6a1", "Client stock list: first stock after opening (names + sort)", 5, 30, null,
                 () -> shown[0] = new StockView().view(stock, "", WorkbenchSort.NAME, false));
-        // A counts update: the client applies the counts to the stacks it has, then the list updates.
+        // A counts update: the client applies a delta of one count in ten to its list, then the view updates.
         StockView countsView = new StockView();
         countsView.view(stock, "", WorkbenchSort.QUANTITY, true);
-        int[][] applied = new int[1][];
+        StockDelta[] countsUpdate = new StockDelta[1];
         int[] round = new int[1];
-        bench.measure("W6a2", "Client stock list: counts update (apply + sort by count)", 5, 30,
+        bench.measure("W6a2", "Client stock list: counts update (apply delta + sort by count)", 5, 30,
                 () -> {
-                    int[] next = new int[stock.size()];
-                    for (int i = 0; i < next.length; i++) {
-                        next[i] = stock.get(i).count + (i % 10 == round[0] % 10 ? 1 + round[0] : 0);
+                    int first = round[0] % 10;
+                    int[] idx = new int[(stock.size() - first + 9) / 10];
+                    int[] next = new int[idx.length];
+                    for (int k = 0; k < idx.length; k++) {
+                        idx[k] = first + k * 10;
+                        next[k] = stock.get(idx[k]).count + 1 + round[0];
                     }
                     round[0]++;
-                    applied[0] = next;
+                    countsUpdate[0] = new StockDelta(0, new int[0], idx, next, List.of());
                 },
-                () -> shown[0] = countsView.view(LogisticsWorkbenchMenu.applyCounts(stock, applied[0]),
-                        "", WorkbenchSort.QUANTITY, true));
+                () -> shown[0] = countsView.view(countsUpdate[0].apply(stock), "", WorkbenchSort.QUANTITY, true));
         helper.assertTrue(shown[0].size() == stock.size(), "Stock list shows " + shown[0].size() + " entries");
         List<BigItemStack> fixed = new ArrayList<>(stock);
         view.view(fixed, "", WorkbenchSort.NAME, false);
@@ -204,6 +241,97 @@ final class WorkbenchBenchmarks {
         bench.measure("W6c", "Client stock list: change sort", 5, 30, null,
                 () -> shown[0] = view.view(fixed, "", key[0]++ % 2 == 0 ? WorkbenchSort.QUANTITY
                         : WorkbenchSort.NAME, false));
+    }
+
+    /**
+     * Changes the network, captures its stock, puts the network back, then measures sending the change as a
+     * delta (server and client) against resending the whole list, and checks the delta is exact.
+     */
+    @SuppressWarnings("unchecked")
+    private static void deltaScenario(LargeNetwork net, Bench bench, LogisticsWorkbenchBlockEntity workbench,
+                                      LogisticsWorkbenchMenu.StockSnapshot sent, String id, String change,
+                                      List<ItemResource> add, List<ItemResource> remove, List<ItemResource> bump) {
+        GameTestHelper helper = net.helper();
+        Map<ItemResource, Long> removedAmounts = new HashMap<>();
+        for (ItemResource resource : remove) {
+            long amount = net.storage().get(resource);
+            removedAmounts.put(resource, net.storage().extract(resource, amount, Action.EXECUTE, Actor.EMPTY));
+        }
+        add.forEach(resource -> net.storage().insert(resource, 5, Action.EXECUTE, Actor.EMPTY));
+        bump.forEach(resource -> net.storage().insert(resource, 1, Action.EXECUTE, Actor.EMPTY));
+        net.nextTick();
+        LogisticsManager.SUMMARIES.invalidateAll();
+        InventorySummary current = workbench.getNetworkStock(false);
+        add.forEach(resource -> net.storage().extract(resource, 5, Action.EXECUTE, Actor.EMPTY));
+        bump.forEach(resource -> net.storage().extract(resource, 1, Action.EXECUTE, Actor.EMPTY));
+        removedAmounts.forEach((resource, amount) -> net.storage().insert(resource, amount, Action.EXECUTE,
+                Actor.EMPTY));
+        net.nextTick();
+        LogisticsManager.SUMMARIES.invalidateAll();
+
+        int[] bytes = new int[1];
+        StockDelta.Result[] result = new StockDelta.Result[1];
+        bench.measure(id, "Stock sync send as a delta, " + change + ": compare + encode", 5, 30, null,
+                () -> {
+                    result[0] = StockDelta.compute(current, sent);
+                    RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(),
+                            net.level().registryAccess());
+                    StockDelta.STREAM_CODEC.encode(buf, result[0].delta());
+                    bytes[0] = buf.writerIndex();
+                    buf.release();
+                });
+        bench.note(id + " delta packet size", String.format("%,d bytes", bytes[0]));
+        StockDelta delta = result[0].delta();
+        helper.assertTrue(delta.added().size() == add.size() && delta.removed().length == remove.size()
+                        && delta.changedIdx().length == bump.size(),
+                String.format("%s: expected %d added, %d removed, %d recounted; got %d, %d, %d", id, add.size(),
+                        remove.size(), bump.size(), delta.added().size(), delta.removed().length,
+                        delta.changedIdx().length));
+
+        bench.measure(id + "full", "Stock sync send as the whole list, " + change + ": copy + encode", 5, 30, null,
+                () -> {
+                    LogisticsWorkbenchMenu.StockSnapshot snapshot = LogisticsWorkbenchMenu.snapshotStock(current);
+                    RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(),
+                            net.level().registryAccess());
+                    StockPayload.STREAM_CODEC.encode(buf, new StockPayload(0, 0, true, snapshot.stacks()));
+                    bytes[0] = buf.writerIndex();
+                    buf.release();
+                });
+        bench.note(id + " whole-list packet size", String.format("%,d bytes", bytes[0]));
+
+        RegistryFriendlyByteBuf encoded = new RegistryFriendlyByteBuf(Unpooled.buffer(), net.level().registryAccess());
+        StockDelta.STREAM_CODEC.encode(encoded, delta);
+        List<BigItemStack>[] applied = new List[1];
+        bench.measure(id + "c", "Stock delta decode + apply (client), " + change, 5, 30, null,
+                () -> {
+                    RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(encoded.copy(),
+                            net.level().registryAccess());
+                    applied[0] = StockDelta.STREAM_CODEC.decode(buf).apply(sent.stacks());
+                    buf.release();
+                });
+        encoded.release();
+
+        // The client's list must now hold exactly the network's stock, and match what the server would remember.
+        Map<StockDelta.Key, Integer> counts = new HashMap<>();
+        for (BigItemStack entry : applied[0]) {
+            counts.put(new StockDelta.Key(entry.stack), entry.count);
+        }
+        List<BigItemStack> expected = current.getStacks();
+        helper.assertTrue(applied[0].size() == expected.size() && counts.size() == expected.size(),
+                id + ": client holds " + applied[0].size() + " entries, network has " + expected.size());
+        for (BigItemStack entry : expected) {
+            Integer count = counts.get(new StockDelta.Key(entry.stack));
+            helper.assertTrue(count != null && count == entry.count,
+                    id + ": client has " + count + " of " + entry.stack + ", network has " + entry.count);
+        }
+        helper.assertTrue(applied[0].size() == result[0].stock().stacks().size(),
+                id + ": server and client disagree on the list");
+        for (int i = 0; i < applied[0].size(); i++) {
+            helper.assertTrue(ItemStack.isSameItemSameComponents(applied[0].get(i).stack,
+                            result[0].stock().stacks().get(i).stack)
+                            && applied[0].get(i).count == result[0].stock().stacks().get(i).count,
+                    id + ": server and client disagree at entry " + i);
+        }
     }
 
     private static void assertStatus(GameTestHelper helper, Component status, String key) {
