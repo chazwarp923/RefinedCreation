@@ -49,6 +49,17 @@ final class BridgeBenchmarks {
                     net.nextTick();
                 },
                 packager::getAvailableItems);
+        // B1b: the same after a few item types changed count, as on a busy network.
+        int[] busyRound = new int[1];
+        bench.measure("B1b", "Packager stock summary rebuild after a few item types changed", 5, 30,
+                () -> {
+                    net.changeFew(busyRound[0]++);
+                    net.nextTick();
+                },
+                packager::getAvailableItems);
+        if (busyRound[0] % 2 == 1) {
+            net.changeFew(busyRound[0]++);
+        }
         long storedDiamonds = net.storage().get(new ItemResource(Items.DIAMOND));
         int summarised = packager.getAvailableItems().getCountOf(diamond);
         helper.assertTrue(summarised == storedDiamonds, "Summary lists " + summarised + " diamonds, network holds "

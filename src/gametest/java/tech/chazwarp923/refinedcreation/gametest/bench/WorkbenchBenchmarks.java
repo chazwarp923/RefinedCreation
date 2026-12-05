@@ -32,6 +32,7 @@ import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchMenu;
 import tech.chazwarp923.refinedcreation.workbench.StockView;
 import tech.chazwarp923.refinedcreation.workbench.StockDelta;
 import tech.chazwarp923.refinedcreation.workbench.StockSync;
+import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockDeltaPayload;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockPayload;
 
 /**
@@ -84,6 +85,20 @@ final class WorkbenchBenchmarks {
                 },
                 () -> payload[0] = sync.sync(workbench, 0, false));
         helper.assertTrue(payload[0] == null, "An unchanged stock sent " + payload[0]);
+        // W1e: the same after a few item types changed count, as every second on a busy network: a delta to send.
+        int[] busyRound = new int[1];
+        bench.measure("W1e", "Stock sync, a few item types changed (rebuild + delta)", 5, 50,
+                () -> {
+                    net.changeFew(busyRound[0]++);
+                    net.nextTick();
+                },
+                () -> payload[0] = sync.sync(workbench, 0, false));
+        helper.assertTrue(payload[0] instanceof StockDeltaPayload delta && delta.delta().changedIdx().length == 5
+                && delta.delta().removed().length == 0 && delta.delta().added().isEmpty(),
+                "Five changed counts sent " + payload[0]);
+        if (busyRound[0] % 2 == 1) {
+            net.changeFew(busyRound[0]++);
+        }
 
         // W2: the whole list, sent when the menu opens, when it's retuned or when the client asks.
         int[] bytes = new int[1];

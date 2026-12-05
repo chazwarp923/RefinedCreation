@@ -88,6 +88,10 @@ public final class LargeNetwork {
      */
     static final List<Item> INGREDIENTS = List.of(Items.COBBLESTONE, Items.IRON_INGOT, Items.OAK_PLANKS,
             Items.STICK, Items.REDSTONE, Items.GOLD_INGOT, Items.COPPER_INGOT, Items.STRING, Items.GLASS);
+    /** The item types whose counts {@link #changeFew} changes. */
+    private static final List<ItemResource> BUSY_ITEMS = INGREDIENTS.subList(0, 5).stream()
+            .map(ItemResource::new)
+            .toList();
 
     private final GameTestHelper helper;
     private final List<BlockPos> storagePositions = new ArrayList<>();
@@ -367,6 +371,21 @@ public final class LargeNetwork {
         ItemResource cobble = new ItemResource(Items.COBBLESTONE);
         storage().insert(cobble, 1, Action.EXECUTE, Actor.EMPTY);
         storage().extract(cobble, 1, Action.EXECUTE, Actor.EMPTY);
+    }
+
+    /**
+     * Changes the counts of a few item types, as on a busy network: three more of each on even rounds, three fewer
+     * on odd ones, so an even number of rounds leaves the network as it was.
+     */
+    void changeFew(int round) {
+        StorageNetworkComponent storage = storage();
+        for (ItemResource item : BUSY_ITEMS) {
+            if (round % 2 == 0) {
+                storage.insert(item, 3, Action.EXECUTE, Actor.EMPTY);
+            } else {
+                storage.extract(item, 3, Action.EXECUTE, Actor.EMPTY);
+            }
+        }
     }
 
     GameTestHelper helper() {
