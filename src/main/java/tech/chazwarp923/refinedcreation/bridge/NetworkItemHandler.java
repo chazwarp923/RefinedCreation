@@ -2,6 +2,7 @@ package tech.chazwarp923.refinedcreation.bridge;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -30,6 +31,8 @@ import com.simibubi.create.content.logistics.packager.PackagerBlockEntity;
 import com.simibubi.create.content.logistics.packager.PackagingRequest;
 import com.simibubi.create.foundation.blockEntity.behaviour.inventory.VersionedInventoryWrapper;
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntList;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.ItemStackHandler;
@@ -52,6 +55,10 @@ import net.neoforged.neoforge.items.ItemStackHandler;
  * While a Packager packages an order out of the bridge, {@link #packageOrder} narrows extraction to the ordered
  * items. The Packager tries every slot for each of a package's nine slots, so without this a large network would
  * cost thousands of simulated network extractions per package.
+ * <p>
+ * A Packager's stock summary of the bridge is built from the last one, redoing only the items that changed since:
+ * the new summary shares the rest of its entries with the last, which nothing changes once made (see
+ * {@code PackagerBlockEntityMixin}).
  * <p>
  * A filtered funnel pulling from the bridge walks every slot too. {@link #scanOnly} and {@link #scanMatching} narrow
  * its walk to the slots its filter can pass.
@@ -84,6 +91,17 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
     private ItemStack[] summaryStacks = new ItemStack[0];
     /** How many different {@link Item}s the slots hold, to size a summary's map. */
     private int distinctItems;
+    /** Each {@link Item}'s slots, in order. */
+    private final Map<Item, IntList> itemSlots = new IdentityHashMap<>();
+    /** The last stock summary built, which the next is built from, or {@code null} to build the next in full. */
+    @Nullable
+    private InventorySummary lastSummary;
+    /** The {@link #layoutVersion} {@link #lastSummary} was built for. */
+    private int lastSummaryLayout = -1;
+    /** The exact number of items in {@link #lastSummary}, which saturates its own count. */
+    private long lastSummaryItems;
+    /** The slots whose stacks changed since {@link #lastSummary} was built. */
+    private final BitSet changedSinceSummary = new BitSet();
     @Nullable
     private StorageNetworkComponent listenedStorage;
     private boolean layoutDirty = true;
@@ -183,6 +201,7 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
     private void invalidateAll() {
         layoutDirty = true;
         Arrays.fill(stacks, null);
+        lastSummary = null;
         incrementVersion();
     }
 
@@ -197,6 +216,7 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         Integer slot = slotIndex.get(item);
         if (slot != null) {
             stacks[slot] = null;
+            changedSinceSummary.set(slot);
         } else if (change.available()) {
             // A new item type needs a slot.
             layoutDirty = true;
@@ -259,14 +279,14 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         stacks = new ItemStack[slots.size()];
         prototypes = new ItemStack[slots.size()];
         summaryStacks = new ItemStack[slots.size()];
-        Set<Item> items = Collections.newSetFromMap(new IdentityHashMap<>());
+        itemSlots.clear();
         for (int i = 0; i < slots.size(); i++) {
             ItemResource resource = slots.get(i);
             prototypes[i] = oldPrototypes.get(resource);
             summaryStacks[i] = oldSummaryStacks.get(resource);
-            items.add(resource.item());
+            itemSlots.computeIfAbsent(resource.item(), item -> new IntArrayList(1)).add(i);
         }
-        distinctItems = items.size();
+        distinctItems = itemSlots.size();
         layoutVersion++;
     }
 
@@ -502,25 +522,6 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         }
     }
 
-    /**
-     * @return the bridge's autocrafting support, which the Create mixins reach through the Packager's target inventory
-     */
-    @Nullable
-    public BridgeCrafting getCrafting() {
-        return crafting;
-    }
-
-    void setCrafting(BridgeCrafting crafting) {
-        this.crafting = crafting;
-    }
-
-    /**
-     * Makes Packagers rebuild their stock summary even though the stored items didn't change.
-     */
-    void invalidateSummary() {
-        incrementVersion();
-    }
-
     private record FilterMask(int layoutVersion, int dataReloads, boolean[] passes) {
     }
 
@@ -563,12 +564,91 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
     }
 
     /**
-     * Adds every slot to {@code summary}, as Create's Packager does slot by slot, but without comparing each
-     * stack to the other variants of its item: every slot holds a different resource, so each becomes its own
-     * entry. Called from {@code PackagerBlockEntityMixin} in place of the Packager's own loop.
+     * @return the bridge's autocrafting support, which the Create mixins reach through the Packager's target inventory
+     */
+    @Nullable
+    public BridgeCrafting getCrafting() {
+        return crafting;
+    }
+
+    void setCrafting(BridgeCrafting crafting) {
+        this.crafting = crafting;
+    }
+
+    /**
+     * Makes Packagers rebuild their stock summary even though the stored items didn't change.
+     */
+    void invalidateSummary() {
+        lastSummary = null;
+        incrementVersion();
+    }
+
+    /**
+     * Fills {@code summary}, a new and empty one, with every slot, as Create's Packager does slot by slot, but
+     * without comparing each stack to the other variants of its item: every slot holds a different resource, so
+     * each becomes its own entry. Called from {@code PackagerBlockEntityMixin} in place of the Packager's own loop.
+     * <p>
+     * While the slot layout is unchanged, only the items whose slots changed since the last summary are listed
+     * again; the others' entries are the last summary's.
      */
     public void summarizeInto(InventorySummary summary) {
         int slotCount = getSlots();
+        if (!summary.isEmpty() || !summarizeChanges(summary)) {
+            summarizeAll(summary, slotCount);
+        }
+        changedSinceSummary.clear();
+    }
+
+    /**
+     * Builds {@code summary} from {@link #lastSummary} and the slots changed since.
+     *
+     * @return {@code false}, changing nothing, if it has to be built in full
+     */
+    private boolean summarizeChanges(InventorySummary summary) {
+        InventorySummary last = lastSummary;
+        if (last == null || lastSummaryLayout != layoutVersion
+                || !(last.getItemMap() instanceof IdentityHashMap<Item, List<BigItemStack>> lastItems)
+                || changedSinceSummary.cardinality() > slots.size() / 8) {
+            return false;
+        }
+        @SuppressWarnings("unchecked")
+        Map<Item, List<BigItemStack>> items = (Map<Item, List<BigItemStack>>) lastItems.clone();
+        Set<Item> changed = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int slot = changedSinceSummary.nextSetBit(0); slot >= 0 && slot < slots.size();
+             slot = changedSinceSummary.nextSetBit(slot + 1)) {
+            changed.add(slots.get(slot).item());
+        }
+        long total = lastSummaryItems;
+        for (Item item : changed) {
+            List<BigItemStack> before = items.get(item);
+            if (before != null) {
+                for (BigItemStack entry : before) {
+                    total -= entry.count;
+                }
+            }
+            List<BigItemStack> now = new ArrayList<>(1);
+            for (int i = 0, n = itemSlots.get(item).size(); i < n; i++) {
+                total += addSlot(now, itemSlots.get(item).getInt(i));
+            }
+            // In place, so the item keeps its place in the map's order.
+            if (now.isEmpty()) {
+                items.remove(item);
+            } else {
+                items.put(item, now);
+            }
+        }
+        if (total >= BigItemStack.INF) {
+            // A full build reproduces how the summary's own count saturates.
+            return false;
+        }
+        SummaryMerge.setItems(summary, items);
+        SummaryMerge.setTotalCount(summary, (int) total);
+        lastSummary = summary;
+        lastSummaryItems = total;
+        return true;
+    }
+
+    private void summarizeAll(InventorySummary summary, int slotCount) {
         Map<Item, List<BigItemStack>> items = summary.getItemMap();
         if (items.isEmpty() && distinctItems > 64) {
             // Sized for every item up front, rather than resized over and over as thousands arrive.
@@ -576,20 +656,39 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
             SummaryMerge.setItems(summary, items);
         }
         int total = summary.getTotalCount();
+        long exact = total;
         for (int slot = 0; slot < slotCount; slot++) {
             ItemStack stack = getStackInSlot(slot);
             if (stack.isEmpty()) {
                 continue;
             }
-            int count = stack.getCount();
-            // As InventorySummary.add: oversized stacks are stored as a single item, the rest as they are.
-            ItemStack stored = count > stack.getMaxStackSize() ? summaryStack(slot) : stack;
-            items.computeIfAbsent(stack.getItem(), item -> new ArrayList<>()).add(new BigItemStack(stored, count));
+            int count = addSlot(items.computeIfAbsent(stack.getItem(), item -> new ArrayList<>()), slot);
             if (total < BigItemStack.INF) {
                 total += count;
             }
+            exact += count;
         }
         SummaryMerge.setTotalCount(summary, total);
+        lastSummary = summary;
+        lastSummaryLayout = layoutVersion;
+        lastSummaryItems = exact;
+    }
+
+    /**
+     * Adds the slot's stack to {@code entries}, as {@link InventorySummary#add} would: oversized stacks as a single
+     * item, the rest as they are.
+     *
+     * @return how many items the slot holds
+     */
+    private int addSlot(List<BigItemStack> entries, int slot) {
+        ItemStack stack = getStackInSlot(slot);
+        if (stack.isEmpty()) {
+            return 0;
+        }
+        int count = stack.getCount();
+        ItemStack stored = count > stack.getMaxStackSize() ? summaryStack(slot) : stack;
+        entries.add(new BigItemStack(stored, count));
+        return count;
     }
 
     /**

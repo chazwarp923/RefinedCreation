@@ -5,6 +5,7 @@ import com.refinedmods.refinedstorage.api.network.storage.StorageNetworkComponen
 import com.refinedmods.refinedstorage.api.storage.Actor;
 import com.refinedmods.refinedstorage.common.support.resource.ItemResource;
 import com.simibubi.create.AllBlocks;
+import com.simibubi.create.Create;
 import com.simibubi.create.AllDataComponents;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.content.logistics.BigItemStack;
@@ -19,6 +20,8 @@ import com.simibubi.create.content.logistics.packager.InventorySummary;
 import com.simibubi.create.content.logistics.packager.PackagerBlock;
 import com.simibubi.create.content.logistics.packager.PackagerBlockEntity;
 import com.simibubi.create.content.logistics.packager.PackagingRequest;
+import com.simibubi.create.content.logistics.packagerLink.PackagerLinkBlockEntity;
+import com.simibubi.create.content.logistics.packagerLink.RequestPromise;
 import com.simibubi.create.foundation.blockEntity.behaviour.filtering.FilteringBehaviour;
 import com.simibubi.create.foundation.blockEntity.behaviour.inventory.InvManipulationBehaviour;
 import com.simibubi.create.foundation.item.ItemHelper;
@@ -26,6 +29,7 @@ import com.simibubi.create.foundation.item.ItemHelper.ExtractionCountMode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import org.apache.commons.lang3.mutable.MutableBoolean;
 
@@ -46,8 +50,10 @@ import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -423,6 +429,117 @@ public class LogisticsBridgeTests {
                             .is(Items.ENCHANTED_BOOK), "A book filter found no book");
                 })
                 .thenSucceed();
+    }
+
+    /**
+     * The Packager's summary of the bridge is built from the last one, redoing only the items that changed: after
+     * counts change, an item type runs out and a new one arrives, it must list what Create's own loop over the
+     * slots lists, and the last summary must be left as it was.
+     */
+    @GameTest(template = "empty_6x3x3", timeoutTicks = 200)
+    public static void bridgeSummaryFollowsChanges(GameTestHelper helper) {
+        helper.setBlock(CONTROLLER, rsBlock("creative_controller"));
+        helper.setBlock(STORAGE, rsBlock("creative_storage_block"));
+        helper.setBlock(BRIDGE, ModBlocks.LOGISTICS_BRIDGE.get());
+        helper.setBlock(PACKAGER, AllBlocks.PACKAGER.getDefaultState().setValue(PackagerBlock.FACING, Direction.EAST));
+        ItemStack namedIron = new ItemStack(Items.IRON_INGOT);
+        namedIron.set(DataComponents.CUSTOM_NAME, Component.literal("Special"));
+        InventorySummary[] first = new InventorySummary[1];
+        InventorySummary[] firstAsBuilt = new InventorySummary[1];
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertBlockProperty(BRIDGE, LogisticsBridgeBlock.ACTIVE, true))
+                .thenExecute(() -> {
+                    insert(helper, new ItemStack(Items.IRON_INGOT), 10);
+                    insert(helper, namedIron, 7);
+                    insert(helper, new ItemStack(Items.GOLD_INGOT), 500);
+                    insert(helper, book(helper, Enchantments.SHARPNESS), 1);
+                    insert(helper, new ItemStack(Items.COBBLESTONE), 2_000);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(packager(helper).targetInventory.hasInventory(),
+                        "Packager has not found the bridge"))
+                .thenExecute(() -> {
+                    first[0] = packager(helper).getAvailableItems();
+                    firstAsBuilt[0] = slotsSummary(helper);
+                    assertSameSummary(helper, firstAsBuilt[0], first[0], "The first summary");
+                    // Counts change, one variant runs out: the next summary is built from the first.
+                    insert(helper, new ItemStack(Items.IRON_INGOT), 5);
+                    storage(helper).extract(ItemResource.ofItemStack(new ItemStack(Items.GOLD_INGOT)), 100,
+                            Action.EXECUTE, Actor.EMPTY);
+                    storage(helper).extract(ItemResource.ofItemStack(namedIron), 7, Action.EXECUTE, Actor.EMPTY);
+                    InventorySummary second = packager(helper).getAvailableItems();
+                    helper.assertTrue(second != first[0], "The summary wasn't rebuilt after the network changed");
+                    assertSameSummary(helper, slotsSummary(helper), second, "The summary after counts changed");
+                    assertSameSummary(helper, firstAsBuilt[0], first[0], "The first summary, afterwards");
+                    insert(helper, new ItemStack(Items.DIAMOND), 3);
+                })
+                .thenIdle(1)
+                .thenExecute(() -> assertSameSummary(helper, slotsSummary(helper),
+                        packager(helper).getAvailableItems(), "The summary after a new item type arrived"))
+                .thenSucceed();
+    }
+
+    /**
+     * A Stock Link on the bridge's Packager with a promise waiting for gold: when gold arrives, Create subtracts
+     * the new summary from the last to report it, which must not change the last summary, whose entries the bridge
+     * shares with the next.
+     */
+    @GameTest(template = "empty_6x3x3", timeoutTicks = 200)
+    public static void bridgeSummaryReportsArrivalsUnchanged(GameTestHelper helper) {
+        helper.setBlock(CONTROLLER, rsBlock("creative_controller"));
+        helper.setBlock(STORAGE, rsBlock("creative_storage_block"));
+        helper.setBlock(BRIDGE, ModBlocks.LOGISTICS_BRIDGE.get());
+        helper.setBlock(PACKAGER, AllBlocks.PACKAGER.getDefaultState().setValue(PackagerBlock.FACING, Direction.EAST));
+        helper.setBlock(PACKAGER.above(), AllBlocks.STOCK_LINK.getDefaultState()
+                .setValue(FaceAttachedHorizontalDirectionalBlock.FACE, AttachFace.FLOOR));
+        ItemStack gold = new ItemStack(Items.GOLD_INGOT);
+        UUID[] frequency = new UUID[1];
+        InventorySummary[] first = new InventorySummary[1];
+        InventorySummary[] firstAsBuilt = new InventorySummary[1];
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertBlockProperty(BRIDGE, LogisticsBridgeBlock.ACTIVE, true))
+                .thenExecute(() -> {
+                    insert(helper, gold, 50);
+                    insert(helper, new ItemStack(Items.IRON_INGOT), 20);
+                })
+                .thenWaitUntil(() -> {
+                    helper.assertTrue(packager(helper).targetInventory.hasInventory(),
+                            "Packager has not found the bridge");
+                    PackagerLinkBlockEntity link = helper.getBlockEntity(PACKAGER.above());
+                    frequency[0] = link.behaviour.freqId;
+                    helper.assertTrue(Create.LOGISTICS.getQueuedPromises(frequency[0]) != null,
+                            "The Stock Link's network isn't known yet");
+                })
+                .thenExecute(() -> {
+                    Create.LOGISTICS.getQueuedPromises(frequency[0])
+                            .add(new RequestPromise(new BigItemStack(gold.copy(), 5)));
+                    first[0] = packager(helper).getAvailableItems();
+                    firstAsBuilt[0] = slotsSummary(helper);
+                    insert(helper, gold, 5);
+                    InventorySummary second = packager(helper).getAvailableItems();
+                    assertSameSummary(helper, slotsSummary(helper), second, "The summary after gold arrived");
+                    assertSameSummary(helper, firstAsBuilt[0], first[0], "The last summary, after reporting arrivals");
+                    helper.assertTrue(!Create.LOGISTICS.hasQueuedPromises(frequency[0]),
+                            "The promise of gold wasn't met when gold arrived");
+                })
+                .thenSucceed();
+    }
+
+    /**
+     * @return what Create's Packager would list for the bridge, slot by slot
+     */
+    private static InventorySummary slotsSummary(GameTestHelper helper) {
+        IItemHandler handler = bridgeHandler(helper);
+        InventorySummary summary = new InventorySummary();
+        for (int slot = 0; slot < handler.getSlots(); slot++) {
+            summary.add(handler.getStackInSlot(slot).copy());
+        }
+        return summary;
+    }
+
+    private static void insert(GameTestHelper helper, ItemStack stack, long amount) {
+        storage(helper).insert(ItemResource.ofItemStack(stack), amount, Action.EXECUTE, Actor.EMPTY);
     }
 
     private static ItemStack attributeFilter(ItemAttributeType type, boolean inverted) {

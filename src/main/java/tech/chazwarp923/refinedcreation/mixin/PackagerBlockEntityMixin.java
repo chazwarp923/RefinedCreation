@@ -5,6 +5,7 @@ import java.util.List;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
@@ -18,6 +19,7 @@ import com.simibubi.create.content.logistics.packager.PackagingRequest;
 import net.neoforged.neoforge.items.IItemHandler;
 import tech.chazwarp923.refinedcreation.bridge.BridgeCrafting;
 import tech.chazwarp923.refinedcreation.bridge.NetworkItemHandler;
+import tech.chazwarp923.refinedcreation.bridge.SummaryMerge;
 
 /**
  * Hooks a Packager's packaging into a Logistics Bridge: orders are held while RS autocrafts missing items, and the
@@ -53,6 +55,24 @@ public abstract class PackagerBlockEntityMixin {
             return 0;
         }
         return original.call(inventory);
+    }
+
+    /**
+     * To report what arrived to factory gauges and Stock Links waiting on it, Create subtracts a Packager's new
+     * summary from its last one, changing the last one in place. A bridge builds each summary from the last,
+     * sharing the entries that didn't change, so Create gets a copy of the last one to change instead. It only
+     * gets this far when something is waiting.
+     */
+    @ModifyVariable(method = "submitNewArrivals", at = @At(value = "INVOKE",
+            target = "Lcom/simibubi/create/content/logistics/packager/InventorySummary;getStacks()Ljava/util/List;",
+            ordinal = 0), argsOnly = true, ordinal = 0)
+    private InventorySummary refinedcreation$copyBridgeSummary(InventorySummary before) {
+        if (NetworkItemHandler.forPackager((PackagerBlockEntity) (Object) this) == null) {
+            return before;
+        }
+        InventorySummary copy = new InventorySummary();
+        SummaryMerge.add(copy, before);
+        return copy;
     }
 
     @Inject(method = "attemptToSend", at = @At("HEAD"), cancellable = true)
