@@ -85,6 +85,11 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
     private boolean[] orderSlots = new boolean[0];
     private int orderSlotsVersion = -1;
     /**
+     * The only item a filtered extraction can take, or {@code null} if it may take any. See {@link #scanOnly}.
+     */
+    @Nullable
+    private Item scanItem;
+    /**
      * Guards against the network calling back into this handler, e.g. if someone points an RS External Storage at
      * the bridge. Without it, such a setup would recurse forever.
      */
@@ -284,7 +289,7 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         ensureLayout();
         StorageNetworkComponent storage = listenedStorage;
         ItemResource resource = resourceAt(slot);
-        if (storage == null || resource == null) {
+        if (storage == null || resource == null || (scanItem != null && resource.item() != scanItem)) {
             return ItemStack.EMPTY;
         }
         // Callers must not modify the returned stack (see IItemHandler#getStackInSlot), so it can be cached.
@@ -346,7 +351,7 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         }
         StorageNetworkComponent storage = listenedStorage;
         ItemResource resource = resourceAt(slot);
-        if (storage == null || resource == null) {
+        if (storage == null || resource == null || (scanItem != null && resource.item() != scanItem)) {
             return ItemStack.EMPTY;
         }
         int maxStackSize = prototype(slot).getMaxStackSize();
@@ -414,6 +419,21 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
             orderFilter = previous;
             orderSlots = previousSlots;
             orderSlotsVersion = previousVersion;
+        }
+    }
+
+    /**
+     * Runs {@code extraction} with every slot not holding {@code item} showing as empty. A filtered funnel walks
+     * every slot, testing each against its filter; when the filter can only pass {@code item}, this lets it skip
+     * the others without asking the network or testing them. Called from {@code InvManipulationBehaviourMixin}.
+     */
+    public <T> T scanOnly(Item item, Supplier<T> extraction) {
+        Item previous = scanItem;
+        scanItem = item;
+        try {
+            return extraction.get();
+        } finally {
+            scanItem = previous;
         }
     }
 

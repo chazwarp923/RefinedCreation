@@ -5,13 +5,20 @@ import com.refinedmods.refinedstorage.api.network.storage.StorageNetworkComponen
 import com.refinedmods.refinedstorage.api.storage.Actor;
 import com.refinedmods.refinedstorage.common.support.resource.ItemResource;
 import com.simibubi.create.AllBlocks;
+import com.simibubi.create.AllDataComponents;
+import com.simibubi.create.AllItems;
 import com.simibubi.create.content.logistics.BigItemStack;
 import com.simibubi.create.content.logistics.box.PackageItem;
+import com.simibubi.create.content.logistics.funnel.FunnelBlock;
+import com.simibubi.create.content.logistics.funnel.FunnelBlockEntity;
 import com.simibubi.create.content.logistics.packager.InventorySummary;
 import com.simibubi.create.content.logistics.packager.PackagerBlock;
 import com.simibubi.create.content.logistics.packager.PackagerBlockEntity;
 import com.simibubi.create.content.logistics.packager.PackagingRequest;
+import com.simibubi.create.foundation.blockEntity.behaviour.filtering.FilteringBehaviour;
+import com.simibubi.create.foundation.blockEntity.behaviour.inventory.InvManipulationBehaviour;
 import com.simibubi.create.foundation.item.ItemHelper;
+import com.simibubi.create.foundation.item.ItemHelper.ExtractionCountMode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,13 +29,19 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.ItemContainerContents;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.Block;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -48,6 +61,7 @@ public class LogisticsBridgeTests {
     private static final BlockPos STORAGE = new BlockPos(1, 1, 1);
     private static final BlockPos BRIDGE = new BlockPos(2, 1, 1);
     private static final BlockPos PACKAGER = new BlockPos(3, 1, 1);
+    private static final BlockPos FUNNEL = new BlockPos(2, 2, 1);
     private static final int ORDER_RUNS = 5;
 
     /**
@@ -276,6 +290,109 @@ public class LogisticsBridgeTests {
                             "Network should hold 436 gold after the extract");
                 })
                 .thenSucceed();
+    }
+
+    /**
+     * A brass funnel on top of the bridge, held paused by redstone so it only extracts when told. Its plain item
+     * filters take the fast path, which hides other items' slots; whatever the filter, the funnel must find exactly
+     * what Create's own scan finds.
+     */
+    @GameTest(template = "empty_6x3x3", timeoutTicks = 200)
+    public static void filteredFunnelMatchesCreate(GameTestHelper helper) {
+        helper.setBlock(CONTROLLER, rsBlock("creative_controller"));
+        helper.setBlock(STORAGE, rsBlock("creative_storage_block"));
+        helper.setBlock(BRIDGE, ModBlocks.LOGISTICS_BRIDGE.get());
+        helper.setBlock(FUNNEL, AllBlocks.BRASS_FUNNEL.getDefaultState()
+                .setValue(FunnelBlock.FACING, Direction.UP)
+                .setValue(FunnelBlock.EXTRACTING, true)
+                .setValue(BlockStateProperties.POWERED, true));
+        ItemStack iron = new ItemStack(Items.IRON_INGOT);
+        ItemStack namedIron = new ItemStack(Items.IRON_INGOT);
+        namedIron.set(DataComponents.CUSTOM_NAME, Component.literal("Special"));
+        ItemStack gold = new ItemStack(Items.GOLD_INGOT);
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertBlockProperty(BRIDGE, LogisticsBridgeBlock.ACTIVE, true))
+                .thenExecute(() -> {
+                    storage(helper).insert(ItemResource.ofItemStack(iron), 10, Action.EXECUTE, Actor.EMPTY);
+                    storage(helper).insert(ItemResource.ofItemStack(namedIron), 7, Action.EXECUTE, Actor.EMPTY);
+                    storage(helper).insert(ItemResource.ofItemStack(gold), 500, Action.EXECUTE, Actor.EMPTY);
+                    storage(helper).insert(ItemResource.ofItemStack(book(helper, Enchantments.SHARPNESS)), 1,
+                            Action.EXECUTE, Actor.EMPTY);
+                    storage(helper).insert(ItemResource.ofItemStack(book(helper, Enchantments.UNBREAKING)), 1,
+                            Action.EXECUTE, Actor.EMPTY);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(funnelInventory(helper).hasInventory(),
+                        "Funnel has not found the bridge inventory"))
+                .thenExecute(() -> {
+                    FunnelBlockEntity funnel = helper.getBlockEntity(FUNNEL);
+                    FilteringBehaviour filtering = funnel.getBehaviour(FilteringBehaviour.TYPE);
+                    InvManipulationBehaviour inventory = funnelInventory(helper);
+                    IItemHandler handler = bridgeHandler(helper);
+                    ItemStack goldList = new ItemStack(AllItems.FILTER.get());
+                    goldList.set(AllDataComponents.FILTER_ITEMS, ItemContainerContents.fromItems(List.of(gold)));
+                    List<ItemStack> filters = List.of(iron, namedIron, gold, new ItemStack(Items.DIAMOND),
+                            book(helper, Enchantments.EFFICIENCY), goldList);
+                    for (ItemStack filter : filters) {
+                        helper.assertTrue(filtering.setFilter(filter.copy()), "Funnel refused filter " + filter);
+                        helper.assertTrue(filtering.isActive(), "Funnel filter is inactive");
+                        for (ExtractionCountMode mode : ExtractionCountMode.values()) {
+                            for (int amount : new int[] {1, 5, 64}) {
+                                ItemStack expected = ItemHelper.extract(handler, filtering::test, mode, amount, true);
+                                ItemStack actual = inventory.simulate().extract(mode, amount);
+                                helper.assertTrue(ItemStack.matches(expected, actual), "Funnel filtered on "
+                                        + filter + " (" + mode + " " + amount + ") found " + actual
+                                        + " instead of " + expected);
+                            }
+                        }
+                    }
+                    // The fast path is taken: with a plain iron filter, the scan never reaches another item's slot.
+                    filtering.setFilter(iron.copy());
+                    List<Item> seen = new ArrayList<>();
+                    inventory.simulate().extract(ExtractionCountMode.UPTO, 64, stack -> {
+                        seen.add(stack.getItem());
+                        return true;
+                    });
+                    helper.assertTrue(!seen.isEmpty() && seen.stream().allMatch(item -> item == Items.IRON_INGOT),
+                            "A plain iron filter scanned " + seen);
+                    // A list filter takes the slow path and sees every item. One the network has none of, so the
+                    // scan can't stop early, whatever order the slots come in.
+                    ItemStack diamondList = new ItemStack(AllItems.FILTER.get());
+                    diamondList.set(AllDataComponents.FILTER_ITEMS,
+                            ItemContainerContents.fromItems(List.of(new ItemStack(Items.DIAMOND))));
+                    filtering.setFilter(diamondList);
+                    seen.clear();
+                    inventory.simulate().extract(ExtractionCountMode.UPTO, 64, stack -> {
+                        seen.add(stack.getItem());
+                        return true;
+                    });
+                    helper.assertTrue(seen.contains(Items.IRON_INGOT) && seen.contains(Items.GOLD_INGOT),
+                            "A list filter scanned only " + seen);
+                    // The plain gold filter still really extracts, and only gold.
+                    filtering.setFilter(gold.copy());
+                    ItemStack taken = inventory.extract(ExtractionCountMode.EXACTLY, 64);
+                    helper.assertTrue(taken.is(Items.GOLD_INGOT) && taken.getCount() == 64, "Funnel took " + taken);
+                    helper.assertTrue(storage(helper).get(ItemResource.ofItemStack(gold)) == 436,
+                            "Network should hold 436 gold after the funnel's extract");
+                    helper.assertTrue(storage(helper).get(ItemResource.ofItemStack(iron)) == 10,
+                            "The funnel's extract took iron");
+                    // A book filter matches every book, whatever its enchantments.
+                    filtering.setFilter(book(helper, Enchantments.EFFICIENCY));
+                    helper.assertTrue(inventory.simulate().extract(ExtractionCountMode.UPTO, 64)
+                            .is(Items.ENCHANTED_BOOK), "A book filter found no book");
+                })
+                .thenSucceed();
+    }
+
+    private static InvManipulationBehaviour funnelInventory(GameTestHelper helper) {
+        FunnelBlockEntity funnel = helper.getBlockEntity(FUNNEL);
+        return funnel.getBehaviour(InvManipulationBehaviour.TYPE);
+    }
+
+    private static ItemStack book(GameTestHelper helper, ResourceKey<Enchantment> key) {
+        ItemStack book = new ItemStack(Items.ENCHANTED_BOOK);
+        book.enchant(helper.getLevel().registryAccess().lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(key), 1);
+        return book;
     }
 
     private static void assertSameSummary(GameTestHelper helper, InventorySummary expected, InventorySummary actual,

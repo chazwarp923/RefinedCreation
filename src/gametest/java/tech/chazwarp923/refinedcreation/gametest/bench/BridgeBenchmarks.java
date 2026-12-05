@@ -193,6 +193,21 @@ final class BridgeBenchmarks {
                         stack -> ItemStack.isSameItemSameComponents(stack, unstackable), true));
         helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], unstackable) && found[0].getCount() == 1,
                 "Funnel extract found " + found[0] + " instead of one " + unstackable);
+
+        // B8d/B8e: B8 and B8c as a funnel with a plain item filter runs them, through InvManipulationBehaviourMixin:
+        // the bridge shows other items' slots as empty, so the scan skips them.
+        bench.measure("B8d", "Filtered funnel extract (simulated), plain item filter, item in the middle", 3, 20,
+                null,
+                () -> found[0] = handler.scanOnly(target.getItem(), () -> ItemHelper.extract(handler,
+                        stack -> ItemStack.isSameItemSameComponents(stack, target), true)));
+        helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], target),
+                "Funnel extract found " + found[0] + " instead of " + target);
+        bench.measure("B8e", "Filtered funnel extract (simulated), plain item filter, unstackable item", 3, 20,
+                null,
+                () -> found[0] = handler.scanOnly(unstackable.getItem(), () -> ItemHelper.extract(handler,
+                        stack -> ItemStack.isSameItemSameComponents(stack, unstackable), true)));
+        helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], unstackable) && found[0].getCount() == 1,
+                "Funnel extract found " + found[0] + " instead of one " + unstackable);
         LargeNetwork.clearOutgoing(packager);
     }
 
