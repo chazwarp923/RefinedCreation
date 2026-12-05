@@ -216,6 +216,73 @@ The changes:
     network's first, cold summary in the same tick the idle window started.
   - The window now starts a few ticks later. The median idle tick is unchanged at about 0.4 ms.
 
+### Busy networks, funnel filters, sort changes and item names
+
+Measured on 2026-12-05, the mean of two runs' medians, against two runs of `main` (`4998993`) the same day. N1
+and N1s are new, and their "Before" is two runs of this branch before the bridge summary change. The other new
+benchmarks are compared with the old path they replace, measured in the same runs.
+
+| ID | Operation | Before | Now | Change |
+|---|---|---:|---:|---:|
+| B1 | Packager stock summary rebuild after a network change | 476 µs | 3.3 µs | 144× faster |
+| B1b | Packager stock summary rebuild after a few item types changed | 478 µs | 4.8 µs | about 100× faster |
+| B2b | Network summary (accurate) after a network change | 1.09 ms | 365 µs | 3.0× faster |
+| W1d | Stock sync, network changed, stock the same (rebuild + compare) | 1.21 ms | 592 µs | 2.0× faster |
+| W1e | Stock sync, a few item types changed (rebuild + delta) | 1.19 ms | 642 µs | 1.9× faster |
+| W3 | Order 64 diamonds from the stock list | 916 µs | 259 µs | 3.5× faster |
+| W4 | Order ingredients for 64 crafts of a 9-ingredient pattern | 1.23 ms | 491 µs | 2.5× faster |
+| W5 | Recipe transfer for 8 crafts, all 9 ingredients from the network | 953 µs | 490 µs | 1.9× faster |
+| B4 | Package a 20-item-type order (100 of each) | 2.79 ms | 1.97 ms | 1.4× faster |
+| N1 | Server tick, busy network: median / mean / p95 | 237 / 421 / 2,660 µs | 225 / 334 / 1,147 µs | |
+| N1s | Busy network, once a second: stock sync + gauge summary | 2.75 ms | 1.13 ms | 2.4× faster |
+| B8f | Filtered funnel extract, list filter, item in the middle | 367 µs (B8) | 62 µs | 5.9× faster |
+| B8g | Filtered funnel extract, list filter, unstackable item | 725 µs (B8c) | 140 µs | 5.2× faster |
+| B8h | Filtered funnel extract, list filter, first extract after setting it | 367–725 µs | 147 µs | |
+| W6c2 | Client stock list: change sort back (order kept) | 3.08 ms (W6c) | 181 µs | 17× faster |
+| W6a6 | Client stock list: first stock, names kept (another workbench) | 5.9 ms (W6a1) | 4.4 ms | 1.4× faster |
+
+Everything else was within noise, including W6a1, the first stock list of a session. The changes:
+
+- **Busy networks (N1).**
+  - N1 runs 400 real server ticks on the test network. Every tick, five item types change count, and once a
+    second a workbench screen syncs its stock and a factory gauge reads the network summary.
+  - It runs last, after the other benchmarks, so its code is compiled as on a server that has been up a while.
+    Run first, the once-a-second work measured about 6 ms, mostly in code the JIT hadn't compiled yet.
+  - Before this change, that work (N1s) was a third of the mean busy tick. Most of it was the bridge's Packager
+    summary (B1b), the network summary built from it, and the delta to the screen (W1e).
+- **Bridge summaries built from the last one.**
+  - While the bridge's slot layout is unchanged, a Packager's new summary of the bridge starts as a copy of the
+    last one's item map. Only the items whose slots changed since are listed again, so unchanged items share
+    their entries with the last summary. A new item type, or more than an eighth of the slots changing, still
+    builds it in full.
+  - Create changes a Packager's previous summary in one place: `submitNewArrivals` subtracts the new summary from
+    it to report arrivals to factory gauges and Stock Links that are waiting on items. For a bridge, it now gets a
+    copy to change instead. Create only gets that far when something is waiting.
+  - Everything that reads the bridge's stock through its Packager benefits: the network summary (B2b),
+    workbench orders (W3–W5), the stock sync (W1d, W1e) and packaging (B4).
+  - The rest of N1s is mostly the network summary and the delta. Syncing the screen from the changed items alone
+    would remove most of that, but it would mean rewriting the sync, and it was left out.
+- **Funnels and chutes with list or attribute filters.**
+  - A funnel whose filter is a list or attribute filter now only looks at the bridge slots the filter passes.
+    Which slots those are is worked out once per filter setting, slot layout and data reload, then reused.
+  - Only for filters whose tests don't read the stack count: plain and list filters, and attribute filters using
+    only Create's own attributes. Other mods' attributes might read the count, so those funnels still scan every
+    slot. So do chutes, which have no filter.
+- **Sort changes.** The stock list keeps each order it has been sorted in until the stock changes, so switching
+  back to a sort already shown doesn't sort again (W6c2). The first switch to a sort still costs W6c.
+- **Item names.**
+  - The names of items without components are kept for the rest of the session, until the language or resource
+    packs change. A second workbench, or a whole new list, then skips most of the naming (W6a6).
+  - Variants with components are still named each time. Keeping theirs as well made the first list of a session
+    2–4 ms slower, since each lookup has to hash the components.
+  - The first list of a session (W6a1) is about 40% sorting by name and 16% naming, by profile.
+- **Not changed.**
+  - The server's copy of each stack for the whole list (W2): Create's summaries of plain chests hold the chests'
+    own stacks, which change later, so the copies are needed.
+  - Packaging (B3, B4): about a third of it is Create's own loop over every slot for each of a package's nine
+    slots. Showing the Packager only the ordered items' slots while it packages would cut most of that, but
+    anything else reading the bridge meanwhile would see the short list, so it was left out.
+
 ## Not measured
 
 - The JEI recipe-transfer stock lookup, because JEI isn't on the benchmark server. It's a single pass over the
