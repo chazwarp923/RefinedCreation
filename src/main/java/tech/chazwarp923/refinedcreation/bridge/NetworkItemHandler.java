@@ -2,8 +2,10 @@ package tech.chazwarp923.refinedcreation.bridge;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -68,6 +70,13 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
      * Per slot: a one-item stack of the slot's item, made on first use, to copy extraction results from.
      */
     private ItemStack[] prototypes = new ItemStack[0];
+    /**
+     * Per slot: the one-item stack a stock summary lists the slot's item as when it holds more than a stack, made
+     * on first use. Shared by every summary, which never change their stacks.
+     */
+    private ItemStack[] summaryStacks = new ItemStack[0];
+    /** How many different {@link Item}s the slots hold, to size a summary's map. */
+    private int distinctItems;
     @Nullable
     private StorageNetworkComponent listenedStorage;
     private boolean layoutDirty = true;
@@ -142,6 +151,8 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         slotIndex.clear();
         stacks = new ItemStack[0];
         prototypes = new ItemStack[0];
+        summaryStacks = new ItemStack[0];
+        distinctItems = 0;
         layoutVersion++;
         invalidateAll();
     }
@@ -200,9 +211,13 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         lastRebuildTime = now;
         layoutDirty = false;
         Map<ItemResource, ItemStack> oldPrototypes = new HashMap<>();
+        Map<ItemResource, ItemStack> oldSummaryStacks = new HashMap<>();
         for (int i = 0; i < slots.size(); i++) {
             if (prototypes[i] != null) {
                 oldPrototypes.put(slots.get(i), prototypes[i]);
+            }
+            if (summaryStacks[i] != null) {
+                oldSummaryStacks.put(slots.get(i), summaryStacks[i]);
             }
         }
         slots.clear();
@@ -223,9 +238,15 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         }
         stacks = new ItemStack[slots.size()];
         prototypes = new ItemStack[slots.size()];
+        summaryStacks = new ItemStack[slots.size()];
+        Set<Item> items = Collections.newSetFromMap(new IdentityHashMap<>());
         for (int i = 0; i < slots.size(); i++) {
-            prototypes[i] = oldPrototypes.get(slots.get(i));
+            ItemResource resource = slots.get(i);
+            prototypes[i] = oldPrototypes.get(resource);
+            summaryStacks[i] = oldSummaryStacks.get(resource);
+            items.add(resource.item());
         }
+        distinctItems = items.size();
         layoutVersion++;
     }
 
@@ -247,6 +268,18 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
             prototypes[slot] = prototype;
         }
         return prototype;
+    }
+
+    /**
+     * @return the one-item stack a summary lists the slot's item as
+     */
+    private ItemStack summaryStack(int slot) {
+        ItemStack stack = summaryStacks[slot];
+        if (stack == null) {
+            stack = prototype(slot).copy();
+            summaryStacks[slot] = stack;
+        }
+        return stack;
     }
 
     /**
@@ -466,9 +499,14 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
      * entry. Called from {@code PackagerBlockEntityMixin} in place of the Packager's own loop.
      */
     public void summarizeInto(InventorySummary summary) {
-        Map<Item, List<BigItemStack>> items = summary.getItemMap();
-        int total = summary.getTotalCount();
         int slotCount = getSlots();
+        Map<Item, List<BigItemStack>> items = summary.getItemMap();
+        if (items.isEmpty() && distinctItems > 64) {
+            // Sized for every item up front, rather than resized over and over as thousands arrive.
+            items = new IdentityHashMap<>(distinctItems);
+            SummaryMerge.setItems(summary, items);
+        }
+        int total = summary.getTotalCount();
         for (int slot = 0; slot < slotCount; slot++) {
             ItemStack stack = getStackInSlot(slot);
             if (stack.isEmpty()) {
@@ -476,7 +514,7 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
             }
             int count = stack.getCount();
             // As InventorySummary.add: oversized stacks are stored as a single item, the rest as they are.
-            ItemStack stored = count > stack.getMaxStackSize() ? stack.copyWithCount(1) : stack;
+            ItemStack stored = count > stack.getMaxStackSize() ? summaryStack(slot) : stack;
             items.computeIfAbsent(stack.getItem(), item -> new ArrayList<>()).add(new BigItemStack(stored, count));
             if (total < BigItemStack.INF) {
                 total += count;

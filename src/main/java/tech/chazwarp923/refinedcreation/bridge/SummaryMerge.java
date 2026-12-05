@@ -1,6 +1,7 @@
 package tech.chazwarp923.refinedcreation.bridge;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +27,12 @@ public final class SummaryMerge {
      */
     public static void add(InventorySummary target, InventorySummary source) {
         Map<Item, List<BigItemStack>> items = target.getItemMap();
+        int incoming = source.getItemMap().size();
+        if (items.isEmpty() && incoming > 64) {
+            // Sized for what's coming, rather than resized over and over as a bridge's thousands of items arrive.
+            items = new IdentityHashMap<>(incoming);
+            setItems(target, items);
+        }
         int total = target.getTotalCount();
         for (Map.Entry<Item, List<BigItemStack>> entry : source.getItemMap().entrySet()) {
             List<BigItemStack> existing = items.get(entry.getKey());
@@ -59,5 +66,9 @@ public final class SummaryMerge {
 
     static void setTotalCount(InventorySummary summary, int total) {
         ((InventorySummaryAccessor) summary).refinedcreation$setTotalCount(total);
+    }
+
+    static void setItems(InventorySummary summary, Map<Item, List<BigItemStack>> items) {
+        ((InventorySummaryAccessor) summary).refinedcreation$setItems(items);
     }
 }
