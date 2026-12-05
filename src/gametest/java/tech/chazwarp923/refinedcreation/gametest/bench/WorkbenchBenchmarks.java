@@ -254,7 +254,11 @@ final class WorkbenchBenchmarks {
         encoded.release();
         List<BigItemStack> fresh = new StockView().view(update[0], "", WorkbenchSort.NAME, false);
         helper.assertTrue(shown[0].equals(fresh), "An updated stock list differs from a fresh one");
-        bench.measure("W6a1", "Client stock list: first stock after opening (names + sort)", 5, 30, null,
+        bench.measure("W6a1", "Client stock list: first stock after opening (names + sort)", 5, 30,
+                StockView::forgetNames,
+                () -> shown[0] = new StockView().view(stock, "", WorkbenchSort.NAME, false));
+        // W6a6: the same for a second workbench in the session, with the names kept from the first.
+        bench.measure("W6a6", "Client stock list: first stock, names kept (another workbench)", 5, 30, null,
                 () -> shown[0] = new StockView().view(stock, "", WorkbenchSort.NAME, false));
         // A counts update: the client applies a delta of one count in ten to its list, then the view updates
         // its sorted list from the delta.

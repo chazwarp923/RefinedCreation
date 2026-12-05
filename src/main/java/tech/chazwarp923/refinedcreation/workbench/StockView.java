@@ -3,6 +3,7 @@ package tech.chazwarp923.refinedcreation.workbench;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -12,6 +13,7 @@ import javax.annotation.Nullable;
 import com.simibubi.create.content.logistics.BigItemStack;
 
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import tech.chazwarp923.refinedcreation.ClientConfig.WorkbenchSort;
 
@@ -19,7 +21,9 @@ import tech.chazwarp923.refinedcreation.ClientConfig.WorkbenchSort;
  * The Logistics Workbench's stock list as the screen shows it: searched and sorted.
  * <p>
  * Each item's display name and ID are looked up once, when it first appears in the stock, rather than on every
- * comparison, and the list is only re-sorted when the stock or the sort changes. Typing in the search box then just
+ * comparison. The names of items without components are kept for later views until {@link #forgetNames}, which
+ * makes naming a whole new stock list cheaper; variants with components are named each time, since looking them up
+ * by their components would cost about as much. The list is only re-sorted when the stock or the sort changes. Typing in the search box then just
  * filters the sorted list, which keeps its order.
  * <p>
  * A stock delta says exactly which entries went, changed count or arrived, so the view applies it to its sorted list
@@ -33,6 +37,20 @@ import tech.chazwarp923.refinedcreation.ClientConfig.WorkbenchSort;
 public final class StockView {
     /** How far ahead in the previous update to look for an entry, past items that have since run out. */
     private static final int LOOKAHEAD = 8;
+    private record Names(String name, String searchName, String id) {
+    }
+
+    /** Names of items as they come, without components, which would otherwise change their name. */
+    private static final Map<Item, Names> PLAIN_NAMES = new IdentityHashMap<>();
+
+    /**
+     * Forgets the names kept for every view, as when the language or resource packs change.
+     */
+    public static void forgetNames() {
+        synchronized (PLAIN_NAMES) {
+            PLAIN_NAMES.clear();
+        }
+    }
 
     /**
      * An item in the view. Updates move it to its stack's new place in place, rather than replacing it, since an
@@ -152,6 +170,10 @@ public final class StockView {
         return result;
     }
 
+    private static int orderKey(WorkbenchSort sort, boolean descending) {
+        return sort.ordinal() * 2 + (descending ? 1 : 0);
+    }
+
     /**
      * Rebuilds {@link #bySource} and {@link #sortedPosition} from {@link #sorted}.
      */
@@ -163,10 +185,6 @@ public final class StockView {
             bySource[entry.index()] = entry;
             sortedPosition[entry.index()] = i;
         }
-    }
-
-    private static int orderKey(WorkbenchSort sort, boolean descending) {
-        return sort.ordinal() * 2 + (descending ? 1 : 0);
     }
 
     /**
@@ -341,9 +359,23 @@ public final class StockView {
     }
 
     private static Entry newEntry(BigItemStack stack, int index) {
-        String name = stack.stack.getHoverName().getString();
-        return new Entry(stack, name, name.toLowerCase(Locale.ROOT),
-                BuiltInRegistries.ITEM.getKey(stack.stack.getItem()).toString(), index);
+        Names names = namesOf(stack.stack);
+        return new Entry(stack, names.name(), names.searchName(), names.id(), index);
+    }
+
+    private static Names namesOf(ItemStack stack) {
+        if (!stack.isComponentsPatchEmpty()) {
+            return lookUpNames(stack);
+        }
+        synchronized (PLAIN_NAMES) {
+            return PLAIN_NAMES.computeIfAbsent(stack.getItem(), item -> lookUpNames(stack));
+        }
+    }
+
+    private static Names lookUpNames(ItemStack stack) {
+        String name = stack.getHoverName().getString();
+        return new Names(name, name.toLowerCase(Locale.ROOT),
+                BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
     }
 
     /**

@@ -204,6 +204,31 @@ public class WorkbenchStockTests {
     }
 
     /**
+     * Names are kept across views, per item and per variant: variants of one item keep their own names, whichever
+     * view named them first.
+     */
+    @GameTest(template = "empty_6x3x3")
+    public static void stockViewKeepsEachVariantsName(GameTestHelper helper) {
+        StockView.forgetNames();
+        List<BigItemStack> stock = List.of(new BigItemStack(new ItemStack(Items.PAPER), 5),
+                new BigItemStack(note("Note A"), 1), new BigItemStack(note("Note B"), 2));
+        for (int round = 0; round < 2; round++) {
+            StockView view = new StockView();
+            helper.assertTrue(view.view(stock, "paper", WorkbenchSort.NAME, false).equals(List.of(stock.get(0))),
+                    "Round " + round + ": searching for paper should find the plain paper only");
+            helper.assertTrue(view.view(stock, "note a", WorkbenchSort.NAME, false).equals(List.of(stock.get(1))),
+                    "Round " + round + ": searching for Note A should find it only");
+            helper.assertTrue(view.view(stock, "note", WorkbenchSort.NAME, false)
+                    .equals(List.of(stock.get(1), stock.get(2))), "Round " + round + ": both notes, in name order");
+        }
+        // The same variant as a different stack object is the same name.
+        List<BigItemStack> again = List.of(new BigItemStack(note("Note B"), 9));
+        helper.assertTrue(new StockView().view(again, "note b", WorkbenchSort.NAME, false).equals(again),
+                "A copy of Note B should be found by its name");
+        helper.succeed();
+    }
+
+    /**
      * @return every {@code step}th index from {@code first} in a list of {@code size}
      */
     private static int[] indices(int size, int step, int first) {

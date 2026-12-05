@@ -126,6 +126,7 @@ public final class WorkbenchClientPackets {
         lastSequence = -1;
         lastView = null;
         lastViewLanguage = null;
+        StockView.forgetNames();
     }
 
     @Nullable
