@@ -123,6 +123,55 @@ The server matches entries by walking the old and new lists together, looking up
 times per sync, 256) to realign after types come or go, and falls back to hashing only for entries it can't
 pair. A first version that hashed everything after the first difference took 1.5–1.7 ms per sync.
 
+### Funnels, the client stock list, summaries and orders
+
+Measured on 2026-12-04, the mean of two runs' medians, against two runs of `main` (`8a6f3e1`) the same day.
+Allocations are from the first run of each.
+
+| ID | Operation | main | Now | Change | Alloc main → now |
+|---|---|---:|---:|---:|---|
+| B1 | Packager stock summary rebuild after a network change | 1.10 ms | 526 µs | 2.1× faster | 1022 KB → 519 KB |
+| B2a | Network summary (accurate), Packager summary cached | 300 µs | 178 µs | 1.7× faster | 500 KB → 469 KB |
+| B2b | Network summary (accurate) after a network change | 1.59 ms | 806 µs | 2.0× faster | 1.9 MB → 1.4 MB |
+| B3 | Package a 2,000-item order of one item | 3.09 ms | 2.09 ms | 1.5× faster | 1.1 MB → 584 KB |
+| B4 | Package a 20-item-type order (100 of each) | 3.92 ms | 2.45 ms | 1.6× faster | 1.1 MB → 648 KB |
+| B8d | Filtered funnel extract, plain item filter, item in the middle (was B8) | 374 µs | 64 µs | 5.8× faster | 352 KB → 0.5 KB |
+| B8e | Filtered funnel extract, plain item filter, unstackable item (was B8c) | 766 µs | 138 µs | 5.6× faster | 708 KB → 1.3 KB |
+| W1b | Stock sync check, summary rebuilt but stock unchanged | 373 µs | 252 µs | 1.5× faster | 340 KB → 340 KB |
+| W2c | Stock sync send, counts only | 394 µs | 280 µs | 1.4× faster | 395 KB → 395 KB |
+| W3 | Order 64 diamonds from the stock list | 1.46 ms | 677 µs | 2.2× faster | 1.9 MB → 994 KB |
+| W4 | Order ingredients for 64 crafts of a 9-ingredient pattern | 1.75 ms | 992 µs | 1.8× faster | 2.0 MB → 1.0 MB |
+| W5 | Recipe transfer for 8 crafts, all 9 ingredients from the network | 1.74 ms | 903 µs | 1.9× faster | 2.0 MB → 1.0 MB |
+| W6a2 | Client stock list: counts update (apply delta + update by count) | 1.41 ms | 526 µs | 2.7× faster | 596 KB → 349 KB |
+| W6a3 | Client stock list: one type out, one in (apply delta + update by name) | | 358 µs | | 333 KB |
+| W6a4 | Client stock list: whole stock in another order (reopened screen) | | 4.21 ms | | 4.3 MB |
+
+Everything else was within noise. The changes:
+
+- **Funnels.**
+  - A funnel or other filtered extractor whose filter is a single plain item (not a list, attribute or package
+    filter) now only looks at that item's slots on a bridge.
+  - Its filter can't pass any other item, so the result is the same as Create's full scan.
+  - B8d and B8e are B8 and B8c taken that way. Chutes, and funnels with other filters, still scan every slot as
+    B8 and B8c do.
+- **Client stock list.**
+  - The screen applies a stock delta to its sorted list directly. Entries that went are dropped, new entries are
+    merged in, and an entry whose count changed only moves when the list is sorted by count.
+  - Before, every update rebuilt and re-sorted the whole list: W6a2's 1.41 ms, which a one-type change also cost.
+  - When the whole list arrives in a different order, as after reopening the screen (W6a4), entries are matched
+    by item, which keeps their names. That is a little cheaper than a first list (W6a1, about 5.5 ms).
+  - Variants that tie in every sort, such as enchanted books, keep their order in the stock list.
+- **Summaries.**
+  - The bridge keeps one single-item stack per slot to list oversized stacks with, instead of copying one on every
+    rebuild. Create's constructor mixin makes each `ItemStack` copy costly.
+  - Summary maps are sized for the bridge's items up front.
+- **Packaging.** While packaging an order, the bridge finds the ordered items' slots by lookup, instead of hashing
+  every slot's item against the order.
+- **Workbench orders.**
+  - Orders count what they need link by link, without building the network's merged summary.
+  - If that summary was already built in the same tick, they use it, so the counts include anything already
+    ordered that tick.
+
 ## Not measured
 
 - The JEI recipe-transfer stock lookup, because JEI isn't on the benchmark server. It's a single pass over the
