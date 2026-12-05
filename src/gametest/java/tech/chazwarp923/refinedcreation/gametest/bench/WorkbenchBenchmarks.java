@@ -352,9 +352,30 @@ final class WorkbenchBenchmarks {
         int[] key = new int[1];
         bench.measure("W6b", "Client stock list: one keystroke in the search box", 16, 160, null,
                 () -> shown[0] = view.view(fixed, typing[key[0]++ % typing.length], WorkbenchSort.NAME, false));
-        bench.measure("W6c", "Client stock list: change sort", 5, 30, null,
-                () -> shown[0] = view.view(fixed, "", key[0]++ % 2 == 0 ? WorkbenchSort.QUANTITY
-                        : WorkbenchSort.NAME, false));
+        // W6c: a sort the list hasn't been in since the stock last changed. The setup's stock update (the same
+        // stacks, in a new list) drops the orders the view kept.
+        WorkbenchSort[] current = {WorkbenchSort.NAME};
+        List<List<BigItemStack>> stockNow = new ArrayList<>(List.of(fixed));
+        bench.measure("W6c", "Client stock list: change sort", 5, 30,
+                () -> {
+                    stockNow.set(0, new ArrayList<>(fixed));
+                    view.view(stockNow.get(0), "", current[0], false);
+                },
+                () -> {
+                    current[0] = current[0] == WorkbenchSort.NAME ? WorkbenchSort.QUANTITY : WorkbenchSort.NAME;
+                    shown[0] = view.view(stockNow.get(0), "", current[0], false);
+                });
+        // W6c2: switching back and forth with the stock unchanged reuses the orders the view kept.
+        bench.measure("W6c2", "Client stock list: change sort back (order kept)", 16, 160, null,
+                () -> {
+                    current[0] = current[0] == WorkbenchSort.NAME ? WorkbenchSort.QUANTITY : WorkbenchSort.NAME;
+                    shown[0] = view.view(stockNow.get(0), "", current[0], false);
+                });
+        for (WorkbenchSort sort : new WorkbenchSort[] {WorkbenchSort.QUANTITY, WorkbenchSort.NAME}) {
+            helper.assertTrue(view.view(stockNow.get(0), "", sort, false)
+                            .equals(new StockView().view(stockNow.get(0), "", sort, false)),
+                    "A kept " + sort + " order differs from a fresh sort");
+        }
     }
 
     /**

@@ -169,6 +169,41 @@ public class WorkbenchStockTests {
     }
 
     /**
+     * Switching back to a sort the list was already in reuses that order, until the stock changes: then every
+     * sort must show the new stock.
+     */
+    @GameTest(template = "empty_6x3x3")
+    public static void stockViewKeepsSortOrdersUntilTheStockChanges(GameTestHelper helper) {
+        StockView view = new StockView();
+        List<BigItemStack> stock = everyItem();
+        assertSameView(helper, view, stock, WorkbenchSort.NAME, false, "by name");
+        assertSameView(helper, view, stock, WorkbenchSort.QUANTITY, true, "by count");
+        assertSameView(helper, view, stock, WorkbenchSort.ID, false, "by ID");
+        assertSameView(helper, view, stock, WorkbenchSort.NAME, false, "back to name");
+        assertSameView(helper, view, stock, WorkbenchSort.QUANTITY, true, "back to count");
+        assertSameEntries(helper, view.view(stock, "iron", WorkbenchSort.NAME, false),
+                new StockView().view(stock, "iron", WorkbenchSort.NAME, false), "back to name, searching");
+
+        // Counts change while sorted by name: the kept count order is out of date.
+        int[] recounted = indices(stock.size(), 3, 1);
+        int[] counts = new int[recounted.length];
+        for (int k = 0; k < counts.length; k++) {
+            counts[k] = (k * 4973) % 9000 + 1;
+        }
+        stock = assertViewDelta(helper, view, stock, new StockDelta(0, new int[0], recounted, counts, List.of()),
+                WorkbenchSort.NAME, false, "counts changed");
+        assertSameView(helper, view, stock, WorkbenchSort.QUANTITY, true, "by count after the change");
+        assertSameView(helper, view, stock, WorkbenchSort.ID, false, "by ID after the change");
+
+        // A whole new list in another order, then back to a sort used before it.
+        List<BigItemStack> shuffled = copyOf(stock);
+        Collections.shuffle(shuffled, new Random(11));
+        assertSameView(helper, view, shuffled, WorkbenchSort.ID, false, "a new list by ID");
+        assertSameView(helper, view, shuffled, WorkbenchSort.QUANTITY, true, "a new list by count");
+        helper.succeed();
+    }
+
+    /**
      * @return every {@code step}th index from {@code first} in a list of {@code size}
      */
     private static int[] indices(int size, int step, int first) {

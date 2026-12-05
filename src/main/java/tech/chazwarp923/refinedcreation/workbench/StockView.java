@@ -27,6 +27,8 @@ import tech.chazwarp923.refinedcreation.ClientConfig.WorkbenchSort;
  * count. A whole new list is matched against the previous one instead, first by looking a few entries ahead (the
  * server lists the stock in the same order on every update) and then by item for what that misses, so known items
  * keep their names and their place in the sorted list.
+ * <p>
+ * Each order the list has been sorted in is kept until the stock next changes, so switching the sort back is free.
  */
 public final class StockView {
     /** How far ahead in the previous update to look for an entry, past items that have since run out. */
@@ -88,6 +90,11 @@ public final class StockView {
     private boolean hasSource;
     private WorkbenchSort sortedBy;
     private boolean sortedDescending;
+    /**
+     * The lists sorted in other orders for the current stock, by {@link #orderKey}. They share their entries with
+     * {@link #sorted}, which is safe because entries only change with the stock, and that clears this.
+     */
+    private final Map<Integer, List<Entry>> otherOrders = new HashMap<>();
 
     /**
      * @param stock the stock as received from the server; a different list counts as a stock update
@@ -116,9 +123,20 @@ public final class StockView {
             }
             hasSource = true;
             source = stock;
+            otherOrders.clear();
         }
         if (resort) {
-            sorted.sort(comparator(sort, descending));
+            List<Entry> kept = otherOrders.remove(orderKey(sort, descending));
+            if (!newStock) {
+                otherOrders.put(orderKey(sortedBy, sortedDescending), sorted);
+            }
+            if (kept != null) {
+                sorted = kept;
+            } else {
+                // A copy, so the order it was in can be kept.
+                sorted = newStock ? sorted : new ArrayList<>(sorted);
+                sorted.sort(comparator(sort, descending));
+            }
             sortedBy = sort;
             sortedDescending = descending;
             index();
@@ -145,6 +163,10 @@ public final class StockView {
             bySource[entry.index()] = entry;
             sortedPosition[entry.index()] = i;
         }
+    }
+
+    private static int orderKey(WorkbenchSort sort, boolean descending) {
+        return sort.ordinal() * 2 + (descending ? 1 : 0);
     }
 
     /**
