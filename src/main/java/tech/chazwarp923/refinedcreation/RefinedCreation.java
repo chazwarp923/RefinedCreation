@@ -18,8 +18,10 @@ import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.event.TagsUpdatedEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import tech.chazwarp923.refinedcreation.bridge.NetworkItemHandler;
 import tech.chazwarp923.refinedcreation.bridge.NetworkUnpackingHandler;
 import tech.chazwarp923.refinedcreation.dispatcher.DispatcherSinkFactory;
 import tech.chazwarp923.refinedcreation.registry.ModBlockEntities;
@@ -64,6 +66,8 @@ public class RefinedCreation {
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent event) ->
                 StockSync.forget(event.getEntity().getUUID()));
         NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> StockSync.forget(null));
+        // Recipes and tags, which funnel filters on the bridge may test, come with the tags.
+        NeoForge.EVENT_BUS.addListener((TagsUpdatedEvent event) -> NetworkItemHandler.dataReloaded());
 
         modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
     }

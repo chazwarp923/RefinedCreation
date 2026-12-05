@@ -9,6 +9,10 @@ import com.simibubi.create.AllDataComponents;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.content.logistics.BigItemStack;
 import com.simibubi.create.content.logistics.box.PackageItem;
+import com.simibubi.create.content.logistics.filter.AttributeFilterWhitelistMode;
+import com.simibubi.create.content.logistics.item.filter.attribute.AllItemAttributeTypes;
+import com.simibubi.create.content.logistics.item.filter.attribute.ItemAttribute;
+import com.simibubi.create.content.logistics.item.filter.attribute.ItemAttributeType;
 import com.simibubi.create.content.logistics.funnel.FunnelBlock;
 import com.simibubi.create.content.logistics.funnel.FunnelBlockEntity;
 import com.simibubi.create.content.logistics.packager.InventorySummary;
@@ -43,6 +47,7 @@ import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -293,9 +298,9 @@ public class LogisticsBridgeTests {
     }
 
     /**
-     * A brass funnel on top of the bridge, held paused by redstone so it only extracts when told. Its plain item
-     * filters take the fast path, which hides other items' slots; whatever the filter, the funnel must find exactly
-     * what Create's own scan finds.
+     * A brass funnel on top of the bridge, held paused by redstone so it only extracts when told. Its filters take
+     * the fast paths, which hide the slots of items the filter can't pass; whatever the filter, the funnel must find
+     * exactly what Create's own scan finds.
      */
     @GameTest(template = "empty_6x3x3", timeoutTicks = 200)
     public static void filteredFunnelMatchesCreate(GameTestHelper helper) {
@@ -306,6 +311,8 @@ public class LogisticsBridgeTests {
                 .setValue(FunnelBlock.FACING, Direction.UP)
                 .setValue(FunnelBlock.EXTRACTING, true)
                 .setValue(BlockStateProperties.POWERED, true));
+        // Keeps it paused across ticks: a neighbour update would otherwise find no signal and unpause it.
+        helper.setBlock(FUNNEL.south(), Blocks.REDSTONE_BLOCK);
         ItemStack iron = new ItemStack(Items.IRON_INGOT);
         ItemStack namedIron = new ItemStack(Items.IRON_INGOT);
         namedIron.set(DataComponents.CUSTOM_NAME, Component.literal("Special"));
@@ -331,8 +338,18 @@ public class LogisticsBridgeTests {
                     IItemHandler handler = bridgeHandler(helper);
                     ItemStack goldList = new ItemStack(AllItems.FILTER.get());
                     goldList.set(AllDataComponents.FILTER_ITEMS, ItemContainerContents.fromItems(List.of(gold)));
+                    ItemStack ironAndGoldList = new ItemStack(AllItems.FILTER.get());
+                    ironAndGoldList.set(AllDataComponents.FILTER_ITEMS,
+                            ItemContainerContents.fromItems(List.of(namedIron, gold)));
+                    ItemStack ironAndGoldExact = ironAndGoldList.copy();
+                    ironAndGoldExact.set(AllDataComponents.FILTER_ITEMS_RESPECT_NBT, true);
+                    ItemStack notGoldList = goldList.copy();
+                    notGoldList.set(AllDataComponents.FILTER_ITEMS_BLACKLIST, true);
                     List<ItemStack> filters = List.of(iron, namedIron, gold, new ItemStack(Items.DIAMOND),
-                            book(helper, Enchantments.EFFICIENCY), goldList);
+                            book(helper, Enchantments.EFFICIENCY), goldList, ironAndGoldList, ironAndGoldExact,
+                            notGoldList, attributeFilter(AllItemAttributeTypes.ENCHANTED, false),
+                            attributeFilter(AllItemAttributeTypes.ENCHANTED, true),
+                            attributeFilter(AllItemAttributeTypes.RENAMED, false));
                     for (ItemStack filter : filters) {
                         helper.assertTrue(filtering.setFilter(filter.copy()), "Funnel refused filter " + filter);
                         helper.assertTrue(filtering.isActive(), "Funnel filter is inactive");
@@ -355,8 +372,8 @@ public class LogisticsBridgeTests {
                     });
                     helper.assertTrue(!seen.isEmpty() && seen.stream().allMatch(item -> item == Items.IRON_INGOT),
                             "A plain iron filter scanned " + seen);
-                    // A list filter takes the slow path and sees every item. One the network has none of, so the
-                    // scan can't stop early, whatever order the slots come in.
+                    // A list filter's scan only reaches the items on the list. One the network has none of: the
+                    // scan reaches nothing, whatever order the slots come in.
                     ItemStack diamondList = new ItemStack(AllItems.FILTER.get());
                     diamondList.set(AllDataComponents.FILTER_ITEMS,
                             ItemContainerContents.fromItems(List.of(new ItemStack(Items.DIAMOND))));
@@ -366,8 +383,32 @@ public class LogisticsBridgeTests {
                         seen.add(stack.getItem());
                         return true;
                     });
-                    helper.assertTrue(seen.contains(Items.IRON_INGOT) && seen.contains(Items.GOLD_INGOT),
-                            "A list filter scanned only " + seen);
+                    helper.assertTrue(seen.isEmpty(), "A diamond list filter scanned " + seen);
+                    // Diamonds arriving add a slot: the filter now finds them.
+                    storage(helper).insert(ItemResource.ofItemStack(new ItemStack(Items.DIAMOND)), 3,
+                            Action.EXECUTE, Actor.EMPTY);
+                })
+                .thenIdle(1)
+                .thenExecute(() -> {
+                    FunnelBlockEntity funnel = helper.getBlockEntity(FUNNEL);
+                    FilteringBehaviour filtering = funnel.getBehaviour(FilteringBehaviour.TYPE);
+                    InvManipulationBehaviour inventory = funnelInventory(helper);
+                    ItemStack found = inventory.simulate().extract(ExtractionCountMode.UPTO, 64);
+                    helper.assertTrue(found.is(Items.DIAMOND) && found.getCount() == 3,
+                            "A diamond list filter found " + found + " after diamonds arrived");
+                    ItemStack ironAndGoldList = new ItemStack(AllItems.FILTER.get());
+                    ironAndGoldList.set(AllDataComponents.FILTER_ITEMS,
+                            ItemContainerContents.fromItems(List.of(iron, gold)));
+                    filtering.setFilter(ironAndGoldList);
+                    List<Item> seen = new ArrayList<>();
+                    inventory.simulate().extract(ExtractionCountMode.UPTO, 64, stack -> {
+                        seen.add(stack.getItem());
+                        return false;
+                    });
+                    helper.assertTrue(seen.contains(Items.IRON_INGOT) && seen.contains(Items.GOLD_INGOT)
+                                    && seen.stream().allMatch(item -> item == Items.IRON_INGOT
+                                    || item == Items.GOLD_INGOT),
+                            "An iron and gold list filter scanned " + seen);
                     // The plain gold filter still really extracts, and only gold.
                     filtering.setFilter(gold.copy());
                     ItemStack taken = inventory.extract(ExtractionCountMode.EXACTLY, 64);
@@ -382,6 +423,14 @@ public class LogisticsBridgeTests {
                             .is(Items.ENCHANTED_BOOK), "A book filter found no book");
                 })
                 .thenSucceed();
+    }
+
+    private static ItemStack attributeFilter(ItemAttributeType type, boolean inverted) {
+        ItemStack filter = new ItemStack(AllItems.ATTRIBUTE_FILTER.get());
+        filter.set(AllDataComponents.ATTRIBUTE_FILTER_MATCHED_ATTRIBUTES,
+                List.of(new ItemAttribute.ItemAttributeEntry(type.createAttribute(), inverted)));
+        filter.set(AllDataComponents.ATTRIBUTE_FILTER_WHITELIST_MODE, AttributeFilterWhitelistMode.WHITELIST_DISJ);
+        return filter;
     }
 
     private static InvManipulationBehaviour funnelInventory(GameTestHelper helper) {

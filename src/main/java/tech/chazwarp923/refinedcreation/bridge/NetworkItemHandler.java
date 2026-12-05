@@ -9,10 +9,13 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
 
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import com.refinedmods.refinedstorage.api.core.Action;
 import com.refinedmods.refinedstorage.api.network.storage.StorageNetworkComponent;
 import com.refinedmods.refinedstorage.api.resource.ResourceAmount;
@@ -21,6 +24,7 @@ import com.refinedmods.refinedstorage.api.storage.Actor;
 import com.refinedmods.refinedstorage.api.storage.root.RootStorageListener;
 import com.refinedmods.refinedstorage.common.support.resource.ItemResource;
 import com.simibubi.create.content.logistics.BigItemStack;
+import com.simibubi.create.content.logistics.filter.FilterItemStack;
 import com.simibubi.create.content.logistics.packager.InventorySummary;
 import com.simibubi.create.content.logistics.packager.PackagerBlockEntity;
 import com.simibubi.create.content.logistics.packager.PackagingRequest;
@@ -48,6 +52,9 @@ import net.neoforged.neoforge.items.ItemStackHandler;
  * While a Packager packages an order out of the bridge, {@link #packageOrder} narrows extraction to the ordered
  * items. The Packager tries every slot for each of a package's nine slots, so without this a large network would
  * cost thousands of simulated network extractions per package.
+ * <p>
+ * A filtered funnel pulling from the bridge walks every slot too. {@link #scanOnly} and {@link #scanMatching} narrow
+ * its walk to the slots its filter can pass.
  */
 public class NetworkItemHandler extends VersionedInventoryWrapper {
     private final Supplier<StorageNetworkComponent> storageSupplier;
@@ -98,6 +105,19 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
      */
     @Nullable
     private Item scanItem;
+    /**
+     * Per slot, whether a filtered extraction may take from it, or {@code null} if it may take from any. See
+     * {@link #scanMatching}.
+     */
+    @Nullable
+    private boolean[] scanMask;
+    /**
+     * Per filter setting, which slots it passes. A block's {@link FilterItemStack} is replaced whenever its filter
+     * is set, so one object is one setting, and a setting that's gone is dropped with it.
+     */
+    private final Cache<FilterItemStack, FilterMask> filterMasks = CacheBuilder.newBuilder().weakKeys().build();
+    /** How many times the game's data (recipes, tags) has been reloaded, which a filter's tests may read. */
+    private static volatile int dataReloads;
     /**
      * Guards against the network calling back into this handler, e.g. if someone points an RS External Storage at
      * the bridge. Without it, such a setup would recurse forever.
@@ -301,6 +321,14 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         return slot >= 0 && slot < orderSlots.length && orderSlots[slot];
     }
 
+    /**
+     * @return whether a filtered extraction under way can't take from the slot
+     */
+    private boolean scanSkips(int slot, ItemResource resource) {
+        return (scanItem != null && resource.item() != scanItem)
+                || (scanMask != null && (slot >= scanMask.length || !scanMask[slot]));
+    }
+
     private static Action action(boolean simulate) {
         return simulate ? Action.SIMULATE : Action.EXECUTE;
     }
@@ -326,7 +354,7 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         ensureLayout();
         StorageNetworkComponent storage = listenedStorage;
         ItemResource resource = resourceAt(slot);
-        if (storage == null || resource == null || (scanItem != null && resource.item() != scanItem)) {
+        if (storage == null || resource == null || scanSkips(slot, resource)) {
             return ItemStack.EMPTY;
         }
         // Callers must not modify the returned stack (see IItemHandler#getStackInSlot), so it can be cached.
@@ -388,7 +416,7 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
         }
         StorageNetworkComponent storage = listenedStorage;
         ItemResource resource = resourceAt(slot);
-        if (storage == null || resource == null || (scanItem != null && resource.item() != scanItem)) {
+        if (storage == null || resource == null || scanSkips(slot, resource)) {
             return ItemStack.EMPTY;
         }
         int maxStackSize = prototype(slot).getMaxStackSize();
@@ -491,6 +519,47 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
      */
     void invalidateSummary() {
         incrementVersion();
+    }
+
+    private record FilterMask(int layoutVersion, int dataReloads, boolean[] passes) {
+    }
+
+    /**
+     * Runs {@code extraction} with every slot whose item {@code test} rejects showing as empty. Like
+     * {@link #scanOnly}, for a filtered funnel whose filter is a list or attributes: which slots it passes is
+     * worked out once per filter setting, slot layout and data reload, by testing each slot's item, and the
+     * funnel's own walk then skips the rest.
+     * <p>
+     * Only for filters whose tests don't read the stack's count, which a slot's item doesn't have: the walk still
+     * tests the slots it reaches with the real stack, but it never reaches the others.
+     *
+     * @param filter the filter setting {@code test} applies
+     */
+    public <T> T scanMatching(FilterItemStack filter, Predicate<ItemStack> test, Supplier<T> extraction) {
+        ensureLayout();
+        FilterMask mask = filterMasks.getIfPresent(filter);
+        if (mask == null || mask.layoutVersion() != layoutVersion || mask.dataReloads() != dataReloads) {
+            boolean[] passes = new boolean[slots.size()];
+            for (int slot = 0; slot < passes.length; slot++) {
+                passes[slot] = test.test(prototype(slot));
+            }
+            mask = new FilterMask(layoutVersion, dataReloads, passes);
+            filterMasks.put(filter, mask);
+        }
+        boolean[] previous = scanMask;
+        scanMask = mask.passes();
+        try {
+            return extraction.get();
+        } finally {
+            scanMask = previous;
+        }
+    }
+
+    /**
+     * Called when the game's data is reloaded: filters that test recipes or tags may pass other items now.
+     */
+    public static void dataReloaded() {
+        dataReloads++;
     }
 
     /**

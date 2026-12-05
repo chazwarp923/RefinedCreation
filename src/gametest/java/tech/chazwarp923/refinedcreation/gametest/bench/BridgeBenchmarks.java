@@ -2,14 +2,18 @@ package tech.chazwarp923.refinedcreation.gametest.bench;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 import org.apache.commons.lang3.mutable.MutableBoolean;
 
 import com.refinedmods.refinedstorage.api.core.Action;
 import com.refinedmods.refinedstorage.api.storage.Actor;
 import com.refinedmods.refinedstorage.common.support.resource.ItemResource;
+import com.simibubi.create.AllDataComponents;
+import com.simibubi.create.AllItems;
 import com.simibubi.create.content.logistics.BigItemStack;
 import com.simibubi.create.content.logistics.box.PackageItem;
+import com.simibubi.create.content.logistics.filter.FilterItemStack;
 import com.simibubi.create.content.logistics.packager.InventorySummary;
 import com.simibubi.create.content.logistics.packager.PackagerBlockEntity;
 import com.simibubi.create.content.logistics.packager.PackagingRequest;
@@ -19,6 +23,7 @@ import com.simibubi.create.foundation.item.ItemHelper;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.ItemContainerContents;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import tech.chazwarp923.refinedcreation.bridge.BridgeTestAccess;
 import tech.chazwarp923.refinedcreation.bridge.NetworkItemHandler;
@@ -208,7 +213,43 @@ final class BridgeBenchmarks {
                         stack -> ItemStack.isSameItemSameComponents(stack, unstackable), true)));
         helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], unstackable) && found[0].getCount() == 1,
                 "Funnel extract found " + found[0] + " instead of one " + unstackable);
+
+        // B8f/B8g: B8 and B8c as a funnel with a list filter runs them, through InvManipulationBehaviourMixin: the
+        // bridge works out once which slots the filter passes, and the scan skips the rest.
+        FilterItemStack targetList = FilterItemStack.of(listFilter(target));
+        Predicate<ItemStack> targetTest = stack -> targetList.test(helper.getLevel(), stack);
+        bench.measure("B8f", "Filtered funnel extract (simulated), list filter, item in the middle", 3, 20, null,
+                () -> found[0] = handler.scanMatching(targetList, targetTest,
+                        () -> ItemHelper.extract(handler, targetTest, true)));
+        helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], target),
+                "Funnel extract found " + found[0] + " instead of " + target);
+        FilterItemStack unstackableList = FilterItemStack.of(listFilter(unstackable));
+        Predicate<ItemStack> unstackableTest = stack -> unstackableList.test(helper.getLevel(), stack);
+        bench.measure("B8g", "Filtered funnel extract (simulated), list filter, unstackable item", 3, 20, null,
+                () -> found[0] = handler.scanMatching(unstackableList, unstackableTest,
+                        () -> ItemHelper.extract(handler, unstackableTest, true)));
+        helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], unstackable) && found[0].getCount() == 1,
+                "Funnel extract found " + found[0] + " instead of one " + unstackable);
+        // B8h: the first extract after the filter is set, which tests every slot's item against it once.
+        FilterItemStack[] fresh = new FilterItemStack[1];
+        bench.measure("B8h", "Filtered funnel extract (simulated), list filter, first extract after setting it", 3,
+                20,
+                () -> fresh[0] = FilterItemStack.of(listFilter(target)),
+                () -> found[0] = handler.scanMatching(fresh[0], stack -> fresh[0].test(helper.getLevel(), stack),
+                        () -> ItemHelper.extract(handler, stack -> fresh[0].test(helper.getLevel(), stack), true)));
+        helper.assertTrue(ItemStack.isSameItemSameComponents(found[0], target),
+                "Funnel extract found " + found[0] + " instead of " + target);
         LargeNetwork.clearOutgoing(packager);
+    }
+
+    /**
+     * @return a list filter for exactly {@code item}, components included
+     */
+    private static ItemStack listFilter(ItemStack item) {
+        ItemStack filter = new ItemStack(AllItems.FILTER.get());
+        filter.set(AllDataComponents.FILTER_ITEMS, ItemContainerContents.fromItems(List.of(item.copyWithCount(1))));
+        filter.set(AllDataComponents.FILTER_ITEMS_RESPECT_NBT, true);
+        return filter;
     }
 
     static PackagingRequest request(ItemStack item, int count) {
