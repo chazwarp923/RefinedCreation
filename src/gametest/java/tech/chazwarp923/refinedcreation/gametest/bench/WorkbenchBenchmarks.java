@@ -318,6 +318,34 @@ final class WorkbenchBenchmarks {
                 () -> shown[0] = reopenView.view(held[0], "", WorkbenchSort.NAME, false));
         helper.assertTrue(shown[0].equals(new StockView().view(held[0], "", WorkbenchSort.NAME, false)),
                 "The reopened stock list differs from a fresh one");
+        // W6a5: a reopened screen of the same workbench keeps the last screen's view and list, and the server
+        // sends only what changed since: here a few counts.
+        StockView heldView = new StockView();
+        heldView.view(stock, "", WorkbenchSort.NAME, false);
+        held[0] = stock;
+        bench.measure("W6a5", "Client stock list: reopened screen, held list + small delta", 5, 30,
+                () -> {
+                    int[] idx = new int[5];
+                    int[] next = new int[idx.length];
+                    for (int k = 0; k < idx.length; k++) {
+                        idx[k] = (round[0] * 131 + k * 1999) % held[0].size();
+                    }
+                    Arrays.sort(idx);
+                    for (int k = 0; k < idx.length; k++) {
+                        next[k] = held[0].get(idx[k]).count + 1;
+                    }
+                    round[0]++;
+                    nextDelta[0] = new StockDelta(0, new int[0], idx, next, List.of());
+                },
+                () -> {
+                    // The screen shows the held list as it opens, then applies the server's delta.
+                    shown[0] = heldView.view(held[0], "", WorkbenchSort.NAME, false);
+                    List<BigItemStack> updated = nextDelta[0].apply(held[0]);
+                    shown[0] = heldView.view(updated, nextDelta[0], held[0], "", WorkbenchSort.NAME, false);
+                    held[0] = updated;
+                });
+        helper.assertTrue(shown[0].equals(new StockView().view(held[0], "", WorkbenchSort.NAME, false)),
+                "The reopened stock list differs from a fresh one");
         List<BigItemStack> fixed = new ArrayList<>(stock);
         view.view(fixed, "", WorkbenchSort.NAME, false);
         String[] typing = {"b", "ba", "bat", "batc", "batch", "batch ", "batch 1", "batch 12"};

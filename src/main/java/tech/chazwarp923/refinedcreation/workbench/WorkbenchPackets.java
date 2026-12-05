@@ -114,12 +114,17 @@ public final class WorkbenchPackets {
     /**
      * Client → server: send the network stock now. The screen sends this as soon as it opens, so the list
      * appears at once instead of at the next periodic sync.
+     *
+     * @param heldSequence the number of the list the client kept from the last time it showed this workbench, or
+     *                     -1 to ask for the whole list
      */
-    public record StockRequestPayload(int containerId) implements CustomPacketPayload {
+    public record StockRequestPayload(int containerId, int heldSequence) implements CustomPacketPayload {
         public static final Type<StockRequestPayload> TYPE = new Type<>(id("workbench_stock_request"));
         public static final StreamCodec<RegistryFriendlyByteBuf, StockRequestPayload> STREAM_CODEC =
-                ByteBufCodecs.VAR_INT.<RegistryFriendlyByteBuf>cast()
-                        .map(StockRequestPayload::new, StockRequestPayload::containerId);
+                StreamCodec.composite(
+                        ByteBufCodecs.VAR_INT, StockRequestPayload::containerId,
+                        ByteBufCodecs.INT, StockRequestPayload::heldSequence,
+                        StockRequestPayload::new);
 
         @Override
         public Type<StockRequestPayload> type() {
@@ -198,7 +203,7 @@ public final class WorkbenchPackets {
         registrar.playToClient(StatusPayload.TYPE, StatusPayload.STREAM_CODEC,
                 (payload, context) -> WorkbenchClientPackets.handleStatus(payload));
         registrar.playToServer(StockRequestPayload.TYPE, StockRequestPayload.STREAM_CODEC, (payload, context) ->
-                withMenu(context, payload.containerId(), LogisticsWorkbenchMenu::sendStockNow));
+                withMenu(context, payload.containerId(), menu -> menu.sendStockNow(payload.heldSequence())));
         registrar.playToServer(RequestPayload.TYPE, RequestPayload.STREAM_CODEC, (payload, context) ->
                 withMenu(context, payload.containerId(), menu -> menu.handleRequest(payload.item(), payload.count())));
         registrar.playToServer(ActionPayload.TYPE, ActionPayload.STREAM_CODEC, (payload, context) ->

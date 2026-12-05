@@ -16,12 +16,16 @@ import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import tech.chazwarp923.refinedcreation.bridge.NetworkUnpackingHandler;
 import tech.chazwarp923.refinedcreation.dispatcher.DispatcherSinkFactory;
 import tech.chazwarp923.refinedcreation.registry.ModBlockEntities;
 import tech.chazwarp923.refinedcreation.registry.ModBlocks;
 import tech.chazwarp923.refinedcreation.registry.ModMenus;
+import tech.chazwarp923.refinedcreation.workbench.StockSync;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchUnpackingHandler;
 
@@ -56,6 +60,10 @@ public class RefinedCreation {
         modEventBus.addListener(this::registerCapabilities);
         modEventBus.addListener(this::addCreative);
         modEventBus.addListener(WorkbenchPackets::register);
+        // What a closed workbench screen last sent, kept for its player to reopen it, goes when they leave.
+        NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent event) ->
+                StockSync.forget(event.getEntity().getUUID()));
+        NeoForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> StockSync.forget(null));
 
         modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
     }

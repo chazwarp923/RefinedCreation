@@ -7,11 +7,14 @@ import net.createmod.ponder.foundation.PonderIndex;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import tech.chazwarp923.refinedcreation.ponder.RefinedCreationPonderPlugin;
 import tech.chazwarp923.refinedcreation.registry.ModMenus;
 import tech.chazwarp923.refinedcreation.workbench.client.LogisticsWorkbenchScreen;
+import tech.chazwarp923.refinedcreation.workbench.client.WorkbenchClientPackets;
 
 @Mod(value = RefinedCreation.MODID, dist = Dist.CLIENT)
 public class RefinedCreationClient {
@@ -20,6 +23,7 @@ public class RefinedCreationClient {
         PonderIndex.addPlugin(new RefinedCreationPonderPlugin());
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
         modEventBus.addListener(RefinedCreationClient::registerScreens);
+        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> WorkbenchClientPackets.forget());
     }
 
     private static void registerScreens(RegisterMenuScreensEvent event) {

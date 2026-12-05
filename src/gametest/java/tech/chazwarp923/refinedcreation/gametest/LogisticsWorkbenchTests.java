@@ -2,6 +2,7 @@ package tech.chazwarp923.refinedcreation.gametest;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import com.simibubi.create.AllBlocks;
 import com.simibubi.create.content.logistics.BigItemStack;
@@ -12,6 +13,7 @@ import com.simibubi.create.content.logistics.packagerLink.PackagerLinkBlockEntit
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -352,6 +354,8 @@ public class LogisticsWorkbenchTests {
                         "Chest packager has not found the chest"))
                 .thenExecute(() -> {
                     tuneToChest(helper);
+                    helper.assertTrue(sync.sync(workbench(helper), 0, false) == null,
+                            "The periodic sync should wait for the screen to ask for the stock");
                     if (!(sync.sync(workbench(helper), 0, true) instanceof StockPayload full)) {
                         throw new GameTestAssertException("A forced sync should send the whole list");
                     }
@@ -389,6 +393,69 @@ public class LogisticsWorkbenchTests {
                     assertStock(helper, other.stock(), Items.IRON_INGOT, 30);
                     assertStock(helper, other.stock(), Items.GOLD_INGOT, 7);
                 })
+                .thenSucceed();
+    }
+
+    /**
+     * A closed screen's sync is kept for its player, and taken back on reopening only if the client kept the same
+     * list of the same workbench on the same network.
+     */
+    @GameTest(template = "empty_6x3x3", timeoutTicks = 200)
+    public static void stockSyncResumesOnlyForTheSameList(GameTestHelper helper) {
+        ChestBlockEntity chest = chestNetwork(helper, new ItemStack(Items.IRON_INGOT, 40));
+        StockSync sync = new StockSync();
+        UUID player = UUID.randomUUID();
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(
+                        packagerAt(helper, CHEST_PACKAGER).targetInventory.hasInventory(),
+                        "Chest packager has not found the chest"))
+                .thenExecute(() -> {
+                    tuneToChest(helper);
+                    helper.assertTrue(sync.sync(workbench(helper), 0, true) instanceof StockPayload,
+                            "A forced sync should send the whole list");
+                    chest.setItem(0, new ItemStack(Items.IRON_INGOT, 30));
+                })
+                .thenIdle(1)
+                .thenExecute(() -> {
+                    helper.assertTrue(sync.sync(workbench(helper), 0, false) instanceof StockDeltaPayload,
+                            "A changed network should send a delta");
+                    UUID frequency = workbench(helper).getFrequency();
+                    GlobalPos here = GlobalPos.of(helper.getLevel().dimension(), helper.absolutePos(WORKBENCH));
+                    GlobalPos elsewhere = GlobalPos.of(helper.getLevel().dimension(),
+                            helper.absolutePos(WORKBENCH).above(5));
+                    int held = sync.sequence();
+
+                    StockSync.retain(player, here, sync);
+                    helper.assertTrue(StockSync.resume(player, here, held - 1, frequency) == null,
+                            "A client holding an older list should get the whole list");
+                    StockSync.retain(player, here, sync);
+                    helper.assertTrue(StockSync.resume(player, here, -1, frequency) == null,
+                            "A client holding no list should get the whole list");
+                    StockSync.retain(player, here, sync);
+                    helper.assertTrue(StockSync.resume(player, elsewhere, held, frequency) == null,
+                            "Another workbench should get the whole list");
+                    StockSync.retain(player, here, sync);
+                    helper.assertTrue(StockSync.resume(player, here, held, UUID.randomUUID()) == null,
+                            "A retuned workbench should get the whole list");
+                    StockSync.retain(player, here, sync);
+                    StockSync.forget(player);
+                    helper.assertTrue(StockSync.resume(player, here, held, frequency) == null,
+                            "A player who left should get the whole list");
+
+                    StockSync.retain(player, here, sync);
+                    helper.assertTrue(StockSync.resume(player, here, held, frequency) == sync,
+                            "The same list of the same workbench should carry on");
+                    helper.assertTrue(StockSync.resume(player, here, held, frequency) == null,
+                            "A kept sync should only be taken back once");
+                    helper.assertTrue(sync.sync(workbench(helper), 0, false) == null,
+                            "Nothing changed since the client's list, so nothing should be sent");
+                    chest.setItem(1, new ItemStack(Items.GOLD_INGOT, 3));
+                })
+                .thenIdle(1)
+                .thenExecute(() -> helper.assertTrue(
+                        sync.sync(workbench(helper), 0, false) instanceof StockDeltaPayload,
+                        "A change after reopening should send a delta"))
                 .thenSucceed();
     }
 

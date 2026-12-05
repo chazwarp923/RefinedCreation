@@ -182,7 +182,8 @@ public class LogisticsWorkbenchScreen extends AbstractContainerScreen<LogisticsW
     private IconButton sendButton;
     private IconButton sortButton;
 
-    private final StockView stockView = new StockView();
+    /** Set as the screen opens: the last screen's, if it showed this workbench. */
+    private StockView stockView = new StockView();
     private List<BigItemStack> filtered = List.of();
     private int seenStockVersion = -1;
     private String seenSearch = "";
@@ -209,7 +210,7 @@ public class LogisticsWorkbenchScreen extends AbstractContainerScreen<LogisticsW
         // Only on first opening: init runs again whenever the window is resized.
         boolean opening = search == null;
         if (opening) {
-            WorkbenchClientPackets.onScreenOpened(menu);
+            stockView = WorkbenchClientPackets.onScreenOpened(menu);
         }
         // As many stock rows as fit, like the Stock Keeper's own window.
         int fixed = AllGuiTextures.STOCK_KEEPER_REQUEST_HEADER.getHeight() + BELOW_ORIGIN;

@@ -10,6 +10,7 @@ import com.simibubi.create.content.logistics.BigItemStack;
 import com.simibubi.create.content.logistics.packager.InventorySummary;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.core.NonNullList;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -105,7 +106,7 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
 
     private long lastStockSync = Long.MIN_VALUE / 2;
     /** What the client was last sent, to skip periodic syncs that would change nothing. Server only. */
-    private final StockSync stockSync = new StockSync();
+    private StockSync stockSync = new StockSync();
 
     /**
      * Server-side constructor.
@@ -293,10 +294,27 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
     }
 
     /**
-     * Sends the network stock to the client and restarts the periodic sync from now.
+     * Answers the screen's request for the stock, sent as it opens or when its list stopped matching, and
+     * restarts the periodic sync from now.
+     *
+     * @param heldSequence the number of the list the client kept from the last time it closed this workbench, or
+     *                     -1 for none: if this side kept the same list, only what changed since is sent
      */
-    void sendStockNow() {
+    void sendStockNow(int heldSequence) {
+        if (workbench != null && heldSequence >= 0) {
+            StockSync resumed = StockSync.resume(player.getUUID(), workbenchPos(), heldSequence,
+                    workbench.getFrequency());
+            if (resumed != null) {
+                stockSync = resumed;
+                sendStock(false);
+                return;
+            }
+        }
         sendStock(true);
+    }
+
+    private GlobalPos workbenchPos() {
+        return GlobalPos.of(player.level().dimension(), pos);
     }
 
     /**
@@ -528,6 +546,10 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
         super.removed(player);
         if (workbench != null) {
             workbench.removeMenu(this);
+            // Not for a player leaving: the menu may close after their logout has already dropped what was kept.
+            if (!(player instanceof ServerPlayer serverPlayer) || !serverPlayer.hasDisconnected()) {
+                StockSync.retain(player.getUUID(), workbenchPos(), stockSync);
+            }
         }
     }
 }

@@ -1,11 +1,14 @@
 package tech.chazwarp923.refinedcreation.workbench;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
@@ -17,6 +20,7 @@ import com.simibubi.create.content.logistics.packager.InventorySummary;
 import com.simibubi.create.content.logistics.packagerLink.LogisticallyLinkedBehaviour;
 import com.simibubi.create.content.logistics.packagerLink.LogisticsManager;
 
+import net.minecraft.core.GlobalPos;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import tech.chazwarp923.refinedcreation.mixin.LogisticsManagerAccessor;
 import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchMenu.StockSnapshot;
@@ -43,7 +47,16 @@ public final class StockSync {
             .build();
     private static final List<InventorySummary> NO_LINKS = List.of();
 
+    /**
+     * Per player, the sync of the last workbench screen they closed, so reopening it can send a delta against
+     * the list their client kept rather than the whole list again.
+     */
+    private static final Map<UUID, Retained> RETAINED = new HashMap<>();
+
     private record Built(List<InventorySummary> links, InventorySummary summary) {
+    }
+
+    private record Retained(GlobalPos workbench, StockSync sync) {
     }
 
     @Nullable
@@ -52,8 +65,11 @@ public final class StockSync {
     @Nullable
     private UUID lastFrequency;
     private List<InventorySummary> lastLinks = NO_LINKS;
-    /** The number of the stock list the client holds, so it can tell whether a delta is for that list. */
-    private int sequence;
+    /**
+     * The number of the stock list the client holds, so it can tell whether a delta is for that list. It starts
+     * at random, so a list from another screen is unlikely to carry the same number.
+     */
+    private int sequence = ThreadLocalRandom.current().nextInt(1 << 30);
 
     /**
      * @param force send the whole list, even if it's what the client was last sent
@@ -61,6 +77,10 @@ public final class StockSync {
      */
     @Nullable
     public CustomPacketPayload sync(LogisticsWorkbenchBlockEntity workbench, int containerId, boolean force) {
+        if (!force && lastSent == null) {
+            // The screen asks for the stock as it opens, saying what list it kept: wait for that.
+            return null;
+        }
         UUID frequency = workbench.getFrequency();
         List<InventorySummary> links = frequency == null ? NO_LINKS : linkSummaries(frequency);
         if (!force && lastSent != null && Objects.equals(frequency, lastFrequency) && sameObjects(links, lastLinks)) {
@@ -85,6 +105,52 @@ public final class StockSync {
         StockDeltaPayload payload = new StockDeltaPayload(containerId, result.delta().withSequence(sequence));
         sequence++;
         return payload;
+    }
+
+    /**
+     * @return the number of the stock list the client holds, if it's up to date with this sync
+     */
+    public int sequence() {
+        return sequence;
+    }
+
+    /**
+     * Keeps {@code sync}, the sync of a screen {@code player} just closed on {@code workbench}, in place of any
+     * kept before.
+     */
+    public static void retain(UUID player, GlobalPos workbench, StockSync sync) {
+        if (sync.lastSent != null) {
+            RETAINED.put(player, new Retained(workbench, sync));
+        }
+    }
+
+    /**
+     * Takes back the sync kept for {@code player}, if it's for the list their client says it kept.
+     *
+     * @param heldSequence the number of the list the client kept, or -1 if none
+     * @param frequency    the workbench's frequency now: a retuned workbench needs a whole list
+     * @return the sync to carry on with, or {@code null} if the client needs the whole list
+     */
+    @Nullable
+    public static StockSync resume(UUID player, GlobalPos workbench, int heldSequence, @Nullable UUID frequency) {
+        Retained retained = RETAINED.remove(player);
+        if (retained == null || heldSequence < 0 || !retained.workbench().equals(workbench)
+                || retained.sync().sequence != heldSequence
+                || !Objects.equals(retained.sync().lastFrequency, frequency)) {
+            return null;
+        }
+        return retained.sync();
+    }
+
+    /**
+     * Drops what's kept for {@code player}, or for everyone if {@code null}.
+     */
+    public static void forget(@Nullable UUID player) {
+        if (player == null) {
+            RETAINED.clear();
+        } else {
+            RETAINED.remove(player);
+        }
     }
 
     /**
