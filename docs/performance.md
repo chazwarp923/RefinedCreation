@@ -158,8 +158,9 @@ Everything else was within noise. The changes:
   - The screen applies a stock delta to its sorted list directly. Entries that went are dropped, new entries are
     merged in, and an entry whose count changed only moves when the list is sorted by count.
   - Before, every update rebuilt and re-sorted the whole list: W6a2's 1.41 ms, which a one-type change also cost.
-  - When the whole list arrives in a different order, as after reopening the screen (W6a4), entries are matched
-    by item, which keeps their names. That is a little cheaper than a first list (W6a1, about 5.5 ms).
+  - When the whole list arrives in a different order (W6a4), entries are matched by item, which keeps their
+    names. That is a little cheaper than a first list (W6a1, about 5.5 ms). A reopened screen didn't get this:
+    it started with a new view and paid W6a1 (see the next section).
   - Variants that tie in every sort, such as enchanted books, keep their order in the stock list.
 - **Summaries.**
   - The bridge keeps one single-item stack per slot to list oversized stacks with, instead of copying one on every
@@ -171,6 +172,49 @@ Everything else was within noise. The changes:
   - Orders count what they need link by link, without building the network's merged summary.
   - If that summary was already built in the same tick, they use it, so the counts include anything already
     ordered that tick.
+
+### Stock sync skip, reopening the screen, and the idle tick
+
+Measured on 2026-12-05, the mean of two runs' medians; W1c, W1d and W6a5 are new. The "Before" column is what the
+same work cost through the old path in the same runs.
+
+| ID | Operation | Before | Now | Change |
+|---|---|---:|---:|---:|
+| W1c | Stock sync, network unchanged (link check) | about 1.1 ms (W1d) | 0.4 µs | about 2,800× faster |
+| W1d | Stock sync, network changed, stock the same (rebuild + compare) | | 1.14 ms | |
+| W6a5 | Client stock list: reopened screen, held list + small delta | 7.4 ms (W6a1) | 545 µs | 13× faster |
+| N0 | Server tick, large network idle: slowest tick | 15–17 ms | 1.1–4.3 ms | |
+
+The changes:
+
+- **Stock sync skip.**
+  - Create's network summary cache lasts 20 ticks, the same as the workbench's sync interval, so every
+    periodic sync rebuilt the network summary and compared all of it with what the client held (W1d), even
+    with nothing changed.
+  - Each link's Packager returns the same summary object until its inventory reports a new version, and link
+    summaries are never changed once made. So the sync now first checks that every link returns the same
+    objects as last time, and stops there if so (W1c).
+  - Inventories that don't report versions return a new summary every time, so a network with one is checked in
+    full, as before.
+  - When something did change, the network summary is rebuilt from those link summaries, and screens on the
+    same network share the build.
+- **Reopening the screen.**
+  - A reopened screen started with an empty view and sorted the whole list again (W6a1). The server had also
+    forgotten what it sent, and sent the whole list (156 KB on this network) twice: once from the first periodic
+    sync, and again when the screen asked for it.
+  - Now the client keeps the last screen's list and sorted view, and the server keeps, per player, the sync of
+    the last workbench screen they closed.
+  - On reopening the same workbench, the screen shows the kept list straight away. If the server kept the same
+    list (by sequence number, workbench and frequency), it sends only what changed since (W6a5), otherwise the
+    whole list once. The periodic sync waits for the screen's request.
+  - What's kept goes on logout, and on the server when it stops.
+  - The first opening in a session still costs W6a1.
+- **Idle tick (N0).**
+  - A profile of 1,000 idle ticks found the idle tick is vanilla chunk ticking (about 75%) and Create's
+    logistics manager (about 10%). The bridge showed up in one sample of 40.
+  - The 15–17 ms "slowest tick" was the benchmark's own setup. The readiness check and description build the
+    network's first, cold summary in the same tick the idle window started.
+  - The window now starts a few ticks later. The median idle tick is unchanged at about 0.4 ms.
 
 ## Not measured
 
