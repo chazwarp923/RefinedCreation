@@ -31,6 +31,7 @@ import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchBlockEntity;
 import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchMenu;
 import tech.chazwarp923.refinedcreation.workbench.StockView;
 import tech.chazwarp923.refinedcreation.workbench.StockDelta;
+import tech.chazwarp923.refinedcreation.workbench.StockSync;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockPayload;
 
 /**
@@ -47,7 +48,7 @@ final class WorkbenchBenchmarks {
         InventorySummary summary = workbench.getNetworkStock(false);
         LogisticsWorkbenchMenu.StockSnapshot sent = LogisticsWorkbenchMenu.snapshotStock(summary);
 
-        // W1: twice a second per open workbench, the menu works out how the stock changed: here, not at all.
+        // W1: once a second per open workbench, the menu works out how the stock changed: here, not at all.
         boolean[] same = new boolean[1];
         bench.measure("W1", "Stock sync check, stock unchanged", 10, 100, null,
                 () -> same[0] = StockDelta.compute(summary, sent).delta().isEmpty());
@@ -63,6 +64,26 @@ final class WorkbenchBenchmarks {
                 },
                 () -> same[0] = StockDelta.compute(rebuilt[0], sent).delta().isEmpty());
         helper.assertTrue(same[0], "Rebuilt but unchanged stock was reported as changed");
+
+        // W1c: the menu's periodic sync as it runs, through StockSync: with every link's summary unchanged it stops
+        // before building the network summary.
+        StockSync sync = new StockSync();
+        helper.assertTrue(sync.sync(workbench, 0, true) instanceof StockPayload, "A forced sync sent no list");
+        LogisticsManager.SUMMARIES.invalidateAll();
+        Object[] payload = new Object[1];
+        bench.measure("W1c", "Stock sync, network unchanged (link check)", 10, 100, null,
+                () -> payload[0] = sync.sync(workbench, 0, false));
+        helper.assertTrue(payload[0] == null, "An unchanged network sent " + payload[0]);
+        helper.assertTrue(LogisticsManager.SUMMARIES.getIfPresent(workbench.getFrequency()) == null,
+                "The sync built the network summary although no link changed");
+        // W1d: the same after a network change that leaves the stock as it was: rebuild, then compare.
+        bench.measure("W1d", "Stock sync, network changed, stock the same (rebuild + compare)", 5, 50,
+                () -> {
+                    net.touchNetwork();
+                    net.nextTick();
+                },
+                () -> payload[0] = sync.sync(workbench, 0, false));
+        helper.assertTrue(payload[0] == null, "An unchanged stock sent " + payload[0]);
 
         // W2: the whole list, sent when the menu opens, when it's retuned or when the client asks.
         int[] bytes = new int[1];

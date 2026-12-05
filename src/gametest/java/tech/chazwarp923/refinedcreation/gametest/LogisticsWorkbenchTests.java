@@ -13,6 +13,7 @@ import com.simibubi.create.content.logistics.packagerLink.PackagerLinkBlockEntit
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -33,6 +34,9 @@ import tech.chazwarp923.refinedcreation.RefinedCreation;
 import tech.chazwarp923.refinedcreation.registry.ModBlocks;
 import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchBlockEntity;
 import tech.chazwarp923.refinedcreation.workbench.LogisticsWorkbenchMenu;
+import tech.chazwarp923.refinedcreation.workbench.StockSync;
+import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockDeltaPayload;
+import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockPayload;
 
 @GameTestHolder(RefinedCreation.MODID)
 @PrefixGameTestTemplate(false)
@@ -329,6 +333,73 @@ public class LogisticsWorkbenchTests {
                             "The cobblestone slot should stay in the pattern");
                 })
                 .thenSucceed();
+    }
+
+    /**
+     * The periodic stock sync sends nothing while the network is unchanged, a delta that brings the client's list
+     * up to date when it changes, and the whole list when asked.
+     */
+    @GameTest(template = "empty_6x3x3", timeoutTicks = 200)
+    public static void stockSyncSendsOnlyChanges(GameTestHelper helper) {
+        ChestBlockEntity chest = chestNetwork(helper, new ItemStack(Items.IRON_INGOT, 40));
+        StockSync sync = new StockSync();
+        List<List<BigItemStack>> held = new ArrayList<>();
+        int[] sequence = new int[1];
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(
+                        packagerAt(helper, CHEST_PACKAGER).targetInventory.hasInventory(),
+                        "Chest packager has not found the chest"))
+                .thenExecute(() -> {
+                    tuneToChest(helper);
+                    if (!(sync.sync(workbench(helper), 0, true) instanceof StockPayload full)) {
+                        throw new GameTestAssertException("A forced sync should send the whole list");
+                    }
+                    held.add(full.stock());
+                    sequence[0] = full.sequence();
+                    assertStock(helper, held.get(0), Items.IRON_INGOT, 40);
+                    helper.assertTrue(sync.sync(workbench(helper), 0, false) == null,
+                            "An unchanged network should send nothing");
+                })
+                .thenIdle(1)
+                .thenExecute(() -> {
+                    helper.assertTrue(sync.sync(workbench(helper), 0, false) == null,
+                            "An unchanged network should send nothing a tick later");
+                    chest.setItem(0, new ItemStack(Items.IRON_INGOT, 30));
+                    chest.setItem(1, new ItemStack(Items.GOLD_INGOT, 7));
+                })
+                .thenIdle(1)
+                .thenExecute(() -> {
+                    if (!(sync.sync(workbench(helper), 0, false) instanceof StockDeltaPayload changed)) {
+                        throw new GameTestAssertException("A changed network should send a delta");
+                    }
+                    helper.assertTrue(changed.delta().sequence() == sequence[0],
+                            "The delta is for list " + changed.delta().sequence() + ", the client holds "
+                                    + sequence[0]);
+                    List<BigItemStack> updated = changed.delta().apply(held.get(0));
+                    helper.assertTrue(updated != null, "The delta doesn't fit the list it's for");
+                    assertStock(helper, updated, Items.IRON_INGOT, 30);
+                    assertStock(helper, updated, Items.GOLD_INGOT, 7);
+                    helper.assertTrue(sync.sync(workbench(helper), 0, false) == null,
+                            "Nothing changed since the delta, so nothing should be sent");
+                    // A second screen on the same network gets the same stock.
+                    if (!(new StockSync().sync(workbench(helper), 1, true) instanceof StockPayload other)) {
+                        throw new GameTestAssertException("A forced sync should send the whole list");
+                    }
+                    assertStock(helper, other.stock(), Items.IRON_INGOT, 30);
+                    assertStock(helper, other.stock(), Items.GOLD_INGOT, 7);
+                })
+                .thenSucceed();
+    }
+
+    private static void assertStock(GameTestHelper helper, List<BigItemStack> stock, Item item, int expected) {
+        int count = 0;
+        for (BigItemStack entry : stock) {
+            if (entry.stack.is(item)) {
+                count += entry.count;
+            }
+        }
+        helper.assertTrue(count == expected, "Stock list has " + count + " " + item + ", expected " + expected);
     }
 
     /**

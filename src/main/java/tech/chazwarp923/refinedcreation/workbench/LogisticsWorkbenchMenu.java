@@ -13,6 +13,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
@@ -32,7 +33,6 @@ import net.neoforged.neoforge.items.SlotItemHandler;
 import net.neoforged.neoforge.network.PacketDistributor;
 import tech.chazwarp923.refinedcreation.registry.ModMenus;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StatusPayload;
-import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockDeltaPayload;
 import tech.chazwarp923.refinedcreation.workbench.WorkbenchPackets.StockPayload;
 
 /**
@@ -105,11 +105,7 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
 
     private long lastStockSync = Long.MIN_VALUE / 2;
     /** What the client was last sent, to skip periodic syncs that would change nothing. Server only. */
-    @Nullable
-    private StockSnapshot lastSentStock;
-    private boolean lastSentTuned;
-    /** The number of the stock list the client holds, so it can tell whether a delta is for that list. */
-    private int sentSequence;
+    private final StockSync stockSync = new StockSync();
 
     /**
      * Server-side constructor.
@@ -312,23 +308,9 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
             return;
         }
         lastStockSync = player.level().getGameTime();
-        InventorySummary summary = workbench.getNetworkStock(false);
-        boolean tuned = workbench.getFrequency() != null;
-        if (force || tuned != lastSentTuned || lastSentStock == null) {
-            lastSentStock = snapshotStock(summary);
-            lastSentTuned = tuned;
-            sentSequence++;
-            PacketDistributor.sendToPlayer(serverPlayer,
-                    new StockPayload(containerId, sentSequence, tuned, lastSentStock.stacks()));
-            return;
-        }
-        StockDelta.Result result = StockDelta.compute(summary, lastSentStock);
-        lastSentStock = result.stock();
-        if (!result.delta().isEmpty()) {
-            // The client applies this to the list it holds, numbered sentSequence, and then holds the next one.
-            PacketDistributor.sendToPlayer(serverPlayer,
-                    new StockDeltaPayload(containerId, result.delta().withSequence(sentSequence)));
-            sentSequence++;
+        CustomPacketPayload payload = stockSync.sync(workbench, containerId, force);
+        if (payload != null) {
+            PacketDistributor.sendToPlayer(serverPlayer, payload);
         }
     }
 
