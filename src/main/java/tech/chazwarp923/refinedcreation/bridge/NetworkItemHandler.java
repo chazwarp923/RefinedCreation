@@ -255,9 +255,13 @@ public class NetworkItemHandler extends VersionedInventoryWrapper {
      */
     private boolean orderIncludes(int slot) {
         if (orderSlotsVersion != layoutVersion) {
+            // An order names a few items: find their slots, rather than testing every slot against the order.
             orderSlots = new boolean[slots.size()];
-            for (int i = 0; i < slots.size(); i++) {
-                orderSlots[i] = orderFilter.contains(slots.get(i));
+            for (ItemResource resource : orderFilter) {
+                Integer at = slotIndex.get(resource);
+                if (at != null) {
+                    orderSlots[at] = true;
+                }
             }
             orderSlotsVersion = layoutVersion;
         }

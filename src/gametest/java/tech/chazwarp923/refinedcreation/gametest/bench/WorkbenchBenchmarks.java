@@ -196,6 +196,26 @@ final class WorkbenchBenchmarks {
         assertStatus(helper, status[0], "refinedcreation.workbench.status.ordered_crafts");
         LargeNetwork.clearOutgoing(net.bridgePackager());
 
+        // Orders count the network link by link rather than building its whole summary: they must count the same.
+        net.nextTick();
+        helper.assertTrue(LogisticsManager.ACCURATE_SUMMARIES.getIfPresent(workbench.getFrequency()) == null,
+                "The network summary is already built this tick, so the link-by-link count isn't tested");
+        List<BigItemStack> sample = new ArrayList<>();
+        for (int i = 0; i < sent.stacks().size(); i += 37) {
+            sample.add(sent.stacks().get(i));
+        }
+        sample.add(new BigItemStack(new ItemStack(Items.DRAGON_EGG), 0));
+        int[] linkCounts = new int[sample.size()];
+        for (int i = 0; i < sample.size(); i++) {
+            linkCounts[i] = workbench.countInNetwork(sample.get(i).stack);
+        }
+        InventorySummary merged = workbench.getNetworkStock(true);
+        for (int i = 0; i < sample.size(); i++) {
+            helper.assertTrue(linkCounts[i] == merged.getCountOf(sample.get(i).stack), "Counted "
+                    + linkCounts[i] + " of " + sample.get(i).stack + " link by link, but the network summary has "
+                    + merged.getCountOf(sample.get(i).stack));
+        }
+
         // W6: the client's stock list, on every stock update and keystroke.
         StockView view = new StockView();
         List<BigItemStack> stock = sent.stacks();

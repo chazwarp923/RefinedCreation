@@ -299,7 +299,7 @@ public class LogisticsWorkbenchBlockEntity extends BlockEntity implements MenuPr
      * slots.
      */
     public Component transferRecipe(Player player, List<List<ItemStack>> options, boolean max, int crafts) {
-        InventorySummary stock = getNetworkStock(true);
+        NetworkStock stock = networkCounts();
         List<BigItemStack> toOrder = new ArrayList<>();
         MutableComponent unavailable = null;
 
@@ -321,7 +321,7 @@ public class LogisticsWorkbenchBlockEntity extends BlockEntity implements MenuPr
                 }
                 ItemStack fromNetwork = null;
                 for (ItemStack choice : choices) {
-                    if (stock.getCountOf(choice) > 0) {
+                    if (stock.countOf(choice) > 0) {
                         fromNetwork = choice;
                         break;
                     }
@@ -447,6 +447,20 @@ public class LogisticsWorkbenchBlockEntity extends BlockEntity implements MenuPr
     }
 
     /**
+     * @return the counts an order checks against, all zero while untuned
+     */
+    private NetworkStock networkCounts() {
+        return new NetworkStock(frequency);
+    }
+
+    /**
+     * @return how many of {@code item} the network holds, as an order counts it
+     */
+    public int countInNetwork(ItemStack item) {
+        return networkCounts().countOf(item);
+    }
+
+    /**
      * Orders up to {@code count} of an item from the network, delivered to the delivery address.
      */
     public Component requestItem(ItemStack item, int count) {
@@ -457,7 +471,7 @@ public class LogisticsWorkbenchBlockEntity extends BlockEntity implements MenuPr
         if (problem != null) {
             return problem;
         }
-        int available = getNetworkStock(true).getCountOf(item);
+        int available = networkCounts().countOf(item);
         if (available <= 0) {
             return error(Component.translatable("refinedcreation.workbench.status.none_available",
                     item.getHoverName()));
@@ -501,7 +515,7 @@ public class LogisticsWorkbenchBlockEntity extends BlockEntity implements MenuPr
             return problem;
         }
 
-        InventorySummary stock = getNetworkStock(true);
+        NetworkStock stock = networkCounts();
         List<BigItemStack> order = new ArrayList<>();
         MutableComponent missing = null;
         for (BigItemStack ingredient : perCraft) {
@@ -509,7 +523,7 @@ public class LogisticsWorkbenchBlockEntity extends BlockEntity implements MenuPr
             if (needed <= 0) {
                 continue;
             }
-            int available = stock.getCountOf(ingredient.stack);
+            int available = stock.countOf(ingredient.stack);
             if (available < needed) {
                 Component name = ingredient.stack.getHoverName();
                 missing = missing == null ? name.copy() : missing.append(", ").append(name);
