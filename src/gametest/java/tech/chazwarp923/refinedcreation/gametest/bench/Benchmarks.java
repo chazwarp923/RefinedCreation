@@ -37,6 +37,7 @@ public class Benchmarks {
         Bench bench = new Bench();
         MinecraftServer server = helper.getLevel().getServer();
         int[] dispatchStart = new int[1];
+        long[] idleStart = new long[1];
         net.place();
 
         helper.startSequence()
@@ -54,7 +55,14 @@ public class Benchmarks {
                     helper.assertTrue(waiting == null, waiting);
                 })
                 .thenExecute(() -> net.describe(bench))
+                // A few ticks first: the readiness check and description share a tick with whatever step follows,
+                // and build the network's first, cold summary (about 15 ms), which isn't idling.
+                .thenIdle(5)
+                .thenExecute(() -> idleStart[0] = System.currentTimeMillis())
                 .thenIdle(IDLE_TICKS)
+                // So a profile of the run can be split out for the idle ticks, as Bench.measure does for the rest.
+                .thenExecute(() -> RefinedCreation.LOGGER.debug("BENCH window N0 {} {}", idleStart[0],
+                        System.currentTimeMillis()))
                 .thenExecute(() -> bench.record("N0", "Server tick, large network idle", lastTicks(server,
                         IDLE_TICKS), -1))
                 .thenExecute(() -> net.rewinding(() -> BridgeBenchmarks.run(net, bench)))
