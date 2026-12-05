@@ -371,7 +371,8 @@ public class LogisticsWorkbenchScreen extends AbstractContainerScreen<LogisticsW
     }
 
     private void refilter() {
-        filtered = stockView.view(menu.getStock(), seenSearch, sortMode(), sortDescending());
+        filtered = stockView.view(menu.getStock(), menu.getLastDelta(), menu.getLastDeltaBase(), seenSearch,
+                sortMode(), sortDescending());
         scrollRow = Math.min(scrollRow, maxScroll());
     }
 

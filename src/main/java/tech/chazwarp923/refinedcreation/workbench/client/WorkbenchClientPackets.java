@@ -66,7 +66,7 @@ public final class WorkbenchClientPackets {
             PacketDistributor.sendToServer(new StockRequestPayload(menu.containerId));
             return;
         }
-        menu.receiveStock(menu.isTuned(), updated, sequence + 1);
+        menu.receiveStockDelta(updated, payload.delta(), sequence + 1);
         lastStock = updated;
     }
 

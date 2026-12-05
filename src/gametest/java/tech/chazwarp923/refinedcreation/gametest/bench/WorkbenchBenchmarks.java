@@ -2,9 +2,11 @@ package tech.chazwarp923.refinedcreation.gametest.bench;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 import com.refinedmods.refinedstorage.api.core.Action;
 import com.refinedmods.refinedstorage.api.storage.Actor;
@@ -213,25 +215,68 @@ final class WorkbenchBenchmarks {
         helper.assertTrue(shown[0].equals(fresh), "An updated stock list differs from a fresh one");
         bench.measure("W6a1", "Client stock list: first stock after opening (names + sort)", 5, 30, null,
                 () -> shown[0] = new StockView().view(stock, "", WorkbenchSort.NAME, false));
-        // A counts update: the client applies a delta of one count in ten to its list, then the view updates.
+        // A counts update: the client applies a delta of one count in ten to its list, then the view updates
+        // its sorted list from the delta.
         StockView countsView = new StockView();
         countsView.view(stock, "", WorkbenchSort.QUANTITY, true);
-        StockDelta[] countsUpdate = new StockDelta[1];
+        List<BigItemStack>[] held = new List[] {stock};
+        StockDelta[] nextDelta = new StockDelta[1];
         int[] round = new int[1];
-        bench.measure("W6a2", "Client stock list: counts update (apply delta + sort by count)", 5, 30,
+        bench.measure("W6a2", "Client stock list: counts update (apply delta + update by count)", 5, 30,
                 () -> {
+                    List<BigItemStack> current = held[0];
                     int first = round[0] % 10;
-                    int[] idx = new int[(stock.size() - first + 9) / 10];
+                    int[] idx = new int[(current.size() - first + 9) / 10];
                     int[] next = new int[idx.length];
                     for (int k = 0; k < idx.length; k++) {
                         idx[k] = first + k * 10;
-                        next[k] = stock.get(idx[k]).count + 1 + round[0];
+                        next[k] = current.get(idx[k]).count + 1 + round[0];
                     }
                     round[0]++;
-                    countsUpdate[0] = new StockDelta(0, new int[0], idx, next, List.of());
+                    nextDelta[0] = new StockDelta(0, new int[0], idx, next, List.of());
                 },
-                () -> shown[0] = countsView.view(countsUpdate[0].apply(stock), "", WorkbenchSort.QUANTITY, true));
-        helper.assertTrue(shown[0].size() == stock.size(), "Stock list shows " + shown[0].size() + " entries");
+                () -> {
+                    List<BigItemStack> updated = nextDelta[0].apply(held[0]);
+                    shown[0] = countsView.view(updated, nextDelta[0], held[0], "", WorkbenchSort.QUANTITY, true);
+                    held[0] = updated;
+                });
+        helper.assertTrue(shown[0].equals(new StockView().view(held[0], "", WorkbenchSort.QUANTITY, true)),
+                "The counts-updated stock list differs from a fresh one");
+        // W6a3: one item type runs out and another arrives, sorted by name.
+        StockView typesView = new StockView();
+        typesView.view(stock, "", WorkbenchSort.NAME, false);
+        held[0] = stock;
+        bench.measure("W6a3", "Client stock list: one type out, one in (apply delta + update by name)", 5, 30,
+                () -> {
+                    ItemStack arrival = new ItemStack(Items.PAPER);
+                    arrival.set(DataComponents.CUSTOM_NAME, Component.literal("Arrival " + round[0]));
+                    int gone = (round[0]++ * 37) % held[0].size();
+                    nextDelta[0] = new StockDelta(0, new int[] {gone}, new int[0], new int[0],
+                            List.of(new BigItemStack(arrival, 5)));
+                },
+                () -> {
+                    List<BigItemStack> updated = nextDelta[0].apply(held[0]);
+                    shown[0] = typesView.view(updated, nextDelta[0], held[0], "", WorkbenchSort.NAME, false);
+                    held[0] = updated;
+                });
+        helper.assertTrue(shown[0].equals(new StockView().view(held[0], "", WorkbenchSort.NAME, false)),
+                "The type-updated stock list differs from a fresh one");
+        // W6a4: the whole stock again in another order, as after reopening the screen.
+        StockView reopenView = new StockView();
+        reopenView.view(stock, "", WorkbenchSort.NAME, false);
+        Random shuffle = new Random(11);
+        bench.measure("W6a4", "Client stock list: whole stock in another order (reopened screen)", 5, 30,
+                () -> {
+                    List<BigItemStack> reordered = new ArrayList<>(stock.size());
+                    for (BigItemStack entry : stock) {
+                        reordered.add(new BigItemStack(entry.stack.copy(), entry.count));
+                    }
+                    Collections.shuffle(reordered, shuffle);
+                    held[0] = reordered;
+                },
+                () -> shown[0] = reopenView.view(held[0], "", WorkbenchSort.NAME, false));
+        helper.assertTrue(shown[0].equals(new StockView().view(held[0], "", WorkbenchSort.NAME, false)),
+                "The reopened stock list differs from a fresh one");
         List<BigItemStack> fixed = new ArrayList<>(stock);
         view.view(fixed, "", WorkbenchSort.NAME, false);
         String[] typing = {"b", "ba", "bat", "batc", "batch", "batch ", "batch 1", "batch 12"};

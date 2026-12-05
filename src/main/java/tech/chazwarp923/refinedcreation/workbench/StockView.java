@@ -2,8 +2,12 @@ package tech.chazwarp923.refinedcreation.workbench;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+
+import javax.annotation.Nullable;
 
 import com.simibubi.create.content.logistics.BigItemStack;
 
@@ -18,18 +22,61 @@ import tech.chazwarp923.refinedcreation.ClientConfig.WorkbenchSort;
  * comparison, and the list is only re-sorted when the stock or the sort changes. Typing in the search box then just
  * filters the sorted list, which keeps its order.
  * <p>
- * The server lists the stock in the same order on every update, so each new entry is matched against the next few
- * entries of the previous update. A match reuses that entry's names and starts from its previous place in the sorted
- * list, which leaves the sort little to do.
+ * A stock delta says exactly which entries went, changed count or arrived, so the view applies it to its sorted list
+ * directly: it drops what went, merges in what arrived, and moves an entry whose count changed only when sorting by
+ * count. A whole new list is matched against the previous one instead, first by looking a few entries ahead (the
+ * server lists the stock in the same order on every update) and then by item for what that misses, so known items
+ * keep their names and their place in the sorted list.
  */
 public final class StockView {
     /** How far ahead in the previous update to look for an entry, past items that have since run out. */
     private static final int LOOKAHEAD = 8;
 
     /**
-     * @param index where the stack is in the stock list it came from
+     * An item in the view. Updates move it to its stack's new place in place, rather than replacing it, since an
+     * update usually leaves thousands of entries as they were.
      */
-    private record Entry(BigItemStack stack, String name, String searchName, String id, int index) {
+    private static final class Entry {
+        private BigItemStack stack;
+        private final String name;
+        private final String searchName;
+        private final String id;
+        /** Where the stack is in the stock list it came from. */
+        private int index;
+
+        Entry(BigItemStack stack, String name, String searchName, String id, int index) {
+            this.stack = stack;
+            this.name = name;
+            this.searchName = searchName;
+            this.id = id;
+            this.index = index;
+        }
+
+        Entry at(BigItemStack stack, int index) {
+            this.stack = stack;
+            this.index = index;
+            return this;
+        }
+
+        BigItemStack stack() {
+            return stack;
+        }
+
+        String name() {
+            return name;
+        }
+
+        String searchName() {
+            return searchName;
+        }
+
+        String id() {
+            return id;
+        }
+
+        int index() {
+            return index;
+        }
     }
 
     private List<BigItemStack> source = List.of();
@@ -47,23 +94,34 @@ public final class StockView {
      * @return the entries of {@code stock} whose name contains {@code query}, in sort order
      */
     public List<BigItemStack> view(List<BigItemStack> stock, String query, WorkbenchSort sort, boolean descending) {
+        return view(stock, null, null, query, sort, descending);
+    }
+
+    /**
+     * @param stock the stock as received from the server; a different list counts as a stock update
+     * @param delta the delta that turned {@code base} into {@code stock}, or {@code null} if it's a whole list
+     * @param base  the list {@code delta} was applied to
+     * @return the entries of {@code stock} whose name contains {@code query}, in sort order
+     */
+    public List<BigItemStack> view(List<BigItemStack> stock, @Nullable StockDelta delta,
+                                   @Nullable List<BigItemStack> base, String query, WorkbenchSort sort,
+                                   boolean descending) {
         boolean newStock = !hasSource || stock != source;
+        boolean resort = sort != sortedBy || descending != sortedDescending;
         if (newStock) {
-            sorted = entriesFor(stock);
+            // A delta applies to the sorted list as it is, so only when that list is of its base, in this order.
+            if (delta == null || !hasSource || base != source || resort || !applyDelta(stock, delta)) {
+                sorted = entriesFor(stock);
+                resort = true;
+            }
             hasSource = true;
             source = stock;
         }
-        if (newStock || sort != sortedBy || descending != sortedDescending) {
+        if (resort) {
             sorted.sort(comparator(sort, descending));
             sortedBy = sort;
             sortedDescending = descending;
-            bySource = new Entry[source.size()];
-            sortedPosition = new int[source.size()];
-            for (int i = 0; i < sorted.size(); i++) {
-                Entry entry = sorted.get(i);
-                bySource[entry.index()] = entry;
-                sortedPosition[entry.index()] = i;
-            }
+            index();
         }
 
         String needle = query.toLowerCase(Locale.ROOT).strip();
@@ -77,17 +135,141 @@ public final class StockView {
     }
 
     /**
+     * Rebuilds {@link #bySource} and {@link #sortedPosition} from {@link #sorted}.
+     */
+    private void index() {
+        bySource = new Entry[sorted.size()];
+        sortedPosition = new int[sorted.size()];
+        for (int i = 0; i < sorted.size(); i++) {
+            Entry entry = sorted.get(i);
+            bySource[entry.index()] = entry;
+            sortedPosition[entry.index()] = i;
+        }
+    }
+
+    /**
+     * Updates {@link #sorted} for {@code delta}, keeping it in the current sort order.
+     *
+     * @param stock {@link #source} with {@code delta} applied, as {@link StockDelta#apply} returns it
+     * @return {@code false}, changing nothing, if {@code stock} isn't what {@code delta} makes of {@link #source}
+     */
+    private boolean applyDelta(List<BigItemStack> stock, StockDelta delta) {
+        int size = source.size();
+        int kept = size - delta.removed().length;
+        if (kept < 0 || stock.size() != kept + delta.added().size()) {
+            return false;
+        }
+        boolean[] gone = new boolean[size];
+        for (int index : delta.removed()) {
+            if (index < 0 || index >= size) {
+                return false;
+            }
+            gone[index] = true;
+        }
+        boolean[] changed = new boolean[size];
+        for (int index : delta.changedIdx()) {
+            if (index < 0 || index >= size) {
+                return false;
+            }
+            changed[index] = true;
+        }
+        // Survivors keep their order in the list, closing up over the entries that went.
+        int[] newIndex = new int[size];
+        int next = 0;
+        for (int i = 0; i < size; i++) {
+            newIndex[i] = gone[i] ? -1 : next++;
+        }
+        // StockDelta.apply keeps every unchanged entry's object, and a recounted one's item stack. Check the
+        // recounted ones before changing anything: a list this delta wasn't applied to fails here.
+        for (int index : delta.changedIdx()) {
+            if (gone[index] || stock.get(newIndex[index]).stack != source.get(index).stack) {
+                return false;
+            }
+        }
+
+        // A count change only moves an entry when sorting by count; the rest of the list stays in order.
+        boolean countsOrder = sortedBy == WorkbenchSort.QUANTITY;
+        List<Entry> stay = new ArrayList<>(stock.size());
+        List<Entry> placing = new ArrayList<>();
+        boolean renumber = delta.removed().length > 0;
+        for (Entry entry : sorted) {
+            int i = entry.index;
+            if (gone[i]) {
+                continue;
+            }
+            if (renumber) {
+                entry.index = newIndex[i];
+            }
+            if (changed[i]) {
+                entry.stack = stock.get(entry.index);
+                if (countsOrder) {
+                    placing.add(entry);
+                    continue;
+                }
+            }
+            stay.add(entry);
+        }
+        for (int i = kept; i < stock.size(); i++) {
+            placing.add(newEntry(stock.get(i), i));
+        }
+
+        Comparator<Entry> order = comparator(sortedBy, sortedDescending);
+        placing.sort(order);
+        // Usually a few entries go into thousands: find each one's place by binary search rather than comparing
+        // along the whole list, unless so many move that one merge along it is cheaper. The order is total, so no
+        // two entries compare equal.
+        List<Entry> merged = new ArrayList<>(stock.size());
+        if ((long) placing.size() * (32 - Integer.numberOfLeadingZeros(stay.size() + 1)) < stay.size()) {
+            int from = 0;
+            for (Entry entry : placing) {
+                int low = from;
+                int high = stay.size();
+                while (low < high) {
+                    int mid = (low + high) >>> 1;
+                    if (order.compare(stay.get(mid), entry) < 0) {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                merged.addAll(stay.subList(from, low));
+                merged.add(entry);
+                from = low;
+            }
+            merged.addAll(stay.subList(from, stay.size()));
+        } else {
+            int a = 0;
+            int b = 0;
+            while (a < stay.size() && b < placing.size()) {
+                merged.add(order.compare(placing.get(b), stay.get(a)) < 0 ? placing.get(b++) : stay.get(a++));
+            }
+            merged.addAll(stay.subList(a, stay.size()));
+            merged.addAll(placing.subList(b, placing.size()));
+        }
+        sorted = merged;
+        index();
+        return true;
+    }
+
+    /**
      * @return an entry per stack: those matched to the previous update first, in their previous sorted order, then
      * the new ones
      */
     private List<Entry> entriesFor(List<BigItemStack> stock) {
         Entry[] placed = new Entry[sorted.size()];
-        List<Entry> added = new ArrayList<>();
+        boolean[] matched = new boolean[source.size()];
+        List<Integer> unmatched = new ArrayList<>();
         int next = 0;
+        // In a list that came in another order the look ahead keeps missing, each miss comparing components, so
+        // once it has missed far more than it matched the rest is left to the match by item.
+        int misses = 0;
+        int hits = 0;
         for (int i = 0; i < stock.size(); i++) {
             BigItemStack stack = stock.get(i);
             int match = -1;
-            for (int j = next; j < Math.min(source.size(), next + LOOKAHEAD); j++) {
+            // Every 64th entry still looks, so a list that falls back into step is noticed.
+            int reach = misses > 64 && misses > hits * 4 && i % 64 != 0 ? 0 : LOOKAHEAD;
+            for (int j = next; j < Math.min(source.size(), next + reach); j++) {
                 ItemStack previous = source.get(j).stack;
                 // Count updates keep the stack objects, so most entries match without comparing components.
                 if (stack.stack == previous || ItemStack.isSameItemSameComponents(stack.stack, previous)) {
@@ -96,16 +278,36 @@ public final class StockView {
                 }
             }
             if (match >= 0) {
+                hits++;
                 next = match + 1;
-                Entry previous = bySource[match];
-                placed[sortedPosition[match]] = new Entry(stack, previous.name(), previous.searchName(),
-                        previous.id(), i);
-                continue;
+                matched[match] = true;
+                placed[sortedPosition[match]] = bySource[match].at(stack, i);
+            } else {
+                misses++;
+                unmatched.add(i);
             }
-            String name = stack.stack.getHoverName().getString();
-            added.add(new Entry(stack, name, name.toLowerCase(Locale.ROOT),
-                    BuiltInRegistries.ITEM.getKey(stack.stack.getItem()).toString(), i));
         }
+
+        List<Entry> added = new ArrayList<>();
+        if (!unmatched.isEmpty()) {
+            // The list came in another order, as after reopening the screen: match the rest by item.
+            Map<StockDelta.Key, Integer> previous = new HashMap<>();
+            for (int j = 0; j < source.size(); j++) {
+                if (!matched[j]) {
+                    previous.put(new StockDelta.Key(source.get(j).stack), j);
+                }
+            }
+            for (int i : unmatched) {
+                BigItemStack stack = stock.get(i);
+                Integer match = previous.isEmpty() ? null : previous.remove(new StockDelta.Key(stack.stack));
+                if (match != null) {
+                    placed[sortedPosition[match]] = bySource[match].at(stack, i);
+                } else {
+                    added.add(newEntry(stack, i));
+                }
+            }
+        }
+
         List<Entry> entries = new ArrayList<>(stock.size());
         for (Entry entry : placed) {
             if (entry != null) {
@@ -114,6 +316,12 @@ public final class StockView {
         }
         entries.addAll(added);
         return entries;
+    }
+
+    private static Entry newEntry(BigItemStack stack, int index) {
+        String name = stack.stack.getHoverName().getString();
+        return new Entry(stack, name, name.toLowerCase(Locale.ROOT),
+                BuiltInRegistries.ITEM.getKey(stack.stack.getItem()).toString(), index);
     }
 
     /**
@@ -133,7 +341,12 @@ public final class StockView {
             if (result == 0) {
                 result = compareNames(a, b);
             }
-            return result != 0 ? result : a.id().compareTo(b.id());
+            if (result == 0) {
+                result = a.id().compareTo(b.id());
+            }
+            // Variants of one item can share a name (enchanted books, potions): fall back to their place in the
+            // stock list, which a delta never reorders, so the order is total and the same however it was reached.
+            return result != 0 ? result : Integer.compare(a.index(), b.index());
         };
     }
 

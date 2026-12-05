@@ -2,8 +2,10 @@ package tech.chazwarp923.refinedcreation.gametest;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 
 import com.simibubi.create.content.logistics.BigItemStack;
 import com.simibubi.create.content.logistics.packager.InventorySummary;
@@ -103,19 +105,104 @@ public class WorkbenchStockTests {
         assertSameView(helper, view, update, WorkbenchSort.QUANTITY, true, "updated stock");
         assertSameView(helper, view, update, WorkbenchSort.NAME, false, "updated stock by name");
         assertSameView(helper, view, new ArrayList<>(stock), WorkbenchSort.ID, false, "original stock by ID");
+        // The whole list again in another order, as after reopening the screen: matched by item, not position.
+        List<BigItemStack> shuffled = copyOf(stock);
+        Collections.shuffle(shuffled, new Random(7));
+        assertSameView(helper, view, shuffled, WorkbenchSort.ID, false, "the stock in another order");
         helper.succeed();
     }
 
-    private static void assertSameView(GameTestHelper helper, StockView view, List<BigItemStack> stock,
-                                       WorkbenchSort sort, boolean descending, String what) {
-        List<BigItemStack> shown = view.view(stock, "", sort, descending);
-        List<BigItemStack> fresh = new StockView().view(stock, "", sort, descending);
+    /**
+     * Applied to the sorted list directly, each kind of delta must give exactly what a fresh view of the updated
+     * stock shows, in every sort and direction.
+     */
+    @GameTest(template = "empty_6x3x3")
+    public static void stockViewAppliesDeltas(GameTestHelper helper) {
+        for (WorkbenchSort sort : WorkbenchSort.values()) {
+            for (boolean descending : new boolean[] {false, true}) {
+                String order = sort + (descending ? " descending" : "");
+                StockView view = new StockView();
+                List<BigItemStack> stock = everyItem();
+                // Variants that tie in every sort: same item, name and count, different components.
+                for (int k = 0; k < 40; k++) {
+                    ItemStack variant = new ItemStack(Items.PAPER);
+                    variant.set(DataComponents.REPAIR_COST, k + 1);
+                    stock.add(k * 97 % stock.size(), new BigItemStack(variant, 2500));
+                }
+                view.view(stock, "", sort, descending);
+
+                int[] recounted = indices(stock.size(), 13, 0);
+                int[] counts = new int[recounted.length];
+                for (int k = 0; k < counts.length; k++) {
+                    counts[k] = (k * 7919) % 6000 + 1;
+                }
+                stock = assertViewDelta(helper, view, stock, new StockDelta(0, new int[0], recounted, counts,
+                        List.of()), sort, descending, order + ": counts changed");
+
+                stock = assertViewDelta(helper, view, stock, new StockDelta(0, indices(stock.size(), 40, 3),
+                        new int[0], new int[0], List.of()), sort, descending, order + ": items ran out");
+
+                List<BigItemStack> arrived = new ArrayList<>();
+                for (int k = 0; k < 25; k++) {
+                    arrived.add(new BigItemStack(note("Arrival " + k), (k * 397) % 5000 + 1));
+                }
+                stock = assertViewDelta(helper, view, stock, new StockDelta(0, new int[0], new int[0], new int[0],
+                        arrived), sort, descending, order + ": items arrived");
+
+                int[] mixedCounts = indices(stock.size(), 17, 5);
+                int[] mixedValues = new int[mixedCounts.length];
+                Arrays.fill(mixedValues, 2500);
+                List<BigItemStack> more = List.of(new BigItemStack(note("Late arrival"), 2500),
+                        new BigItemStack(new ItemStack(Items.DIAMOND), 2500));
+                stock = assertViewDelta(helper, view, stock, new StockDelta(0, indices(stock.size(), 17, 9),
+                        mixedCounts, mixedValues, more), sort, descending, order + ": a mixed delta");
+
+                // A delta for another list is ignored, and the view falls back to matching the whole list.
+                StockDelta stray = new StockDelta(0, new int[] {0}, new int[0], new int[0], List.of());
+                List<BigItemStack> other = stray.apply(stock);
+                List<BigItemStack> shown = view.view(other, stray, List.of(), "", sort, descending);
+                assertSameEntries(helper, shown, new StockView().view(other, "", sort, descending),
+                        order + ": a delta for another list");
+            }
+        }
+        helper.succeed();
+    }
+
+    /**
+     * @return every {@code step}th index from {@code first} in a list of {@code size}
+     */
+    private static int[] indices(int size, int step, int first) {
+        List<Integer> picked = new ArrayList<>();
+        for (int i = first; i < size; i += step) {
+            picked.add(i);
+        }
+        return picked.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static List<BigItemStack> assertViewDelta(GameTestHelper helper, StockView view, List<BigItemStack> stock,
+                                                      StockDelta delta, WorkbenchSort sort, boolean descending,
+                                                      String what) {
+        List<BigItemStack> updated = delta.apply(stock);
+        helper.assertTrue(updated != null, what + ": the delta doesn't fit");
+        List<BigItemStack> shown = view.view(updated, delta, stock, "", sort, descending);
+        assertSameEntries(helper, shown, new StockView().view(updated, "", sort, descending), what);
+        return updated;
+    }
+
+    private static void assertSameEntries(GameTestHelper helper, List<BigItemStack> shown, List<BigItemStack> fresh,
+                                          String what) {
         helper.assertTrue(shown.size() == fresh.size(), what + ": shows " + shown.size() + " of " + fresh.size());
         for (int i = 0; i < shown.size(); i++) {
             helper.assertTrue(shown.get(i) == fresh.get(i), what + ": entry " + i + " is " + shown.get(i).stack
                     + " x" + shown.get(i).count + ", a fresh view has " + fresh.get(i).stack + " x"
                     + fresh.get(i).count);
         }
+    }
+
+    private static void assertSameView(GameTestHelper helper, StockView view, List<BigItemStack> stock,
+                                       WorkbenchSort sort, boolean descending, String what) {
+        assertSameEntries(helper, view.view(stock, "", sort, descending),
+                new StockView().view(stock, "", sort, descending), what);
     }
 
     /**
@@ -134,7 +221,7 @@ public class WorkbenchStockTests {
 
         assertDelta(helper, sent, copyOf(base), new int[0], new int[0], 0, "same stock, new stack objects");
         List<BigItemStack> reversed = copyOf(base);
-        java.util.Collections.reverse(reversed);
+        Collections.reverse(reversed);
         assertDelta(helper, sent, reversed, new int[0], new int[0], 0, "same stock in reverse order");
 
         List<BigItemStack> recounted = copyOf(base);

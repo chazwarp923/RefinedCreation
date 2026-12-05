@@ -89,6 +89,10 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
     private List<BigItemStack> stock = List.of();
     private int stockVersion;
     private int stockSequence = -1;
+    /** The delta that made {@link #stock} from {@link #lastDeltaBase}, or {@code null} if it came whole. */
+    @Nullable
+    private StockDelta lastDelta;
+    private List<BigItemStack> lastDeltaBase = List.of();
     private boolean tuned;
     private String deliveryAddress;
     private String returnAddress;
@@ -420,7 +424,38 @@ public class LogisticsWorkbenchMenu extends AbstractContainerMenu {
         this.tuned = tuned;
         this.stock = stock;
         this.stockSequence = sequence;
+        lastDelta = null;
+        lastDeltaBase = List.of();
         stockVersion++;
+    }
+
+    /**
+     * Shows {@code stock}, made by applying {@code delta} to the stock shown until now, so the screen can update
+     * its sorted list from the delta.
+     *
+     * @param sequence the server's number for the new list
+     */
+    public void receiveStockDelta(List<BigItemStack> stock, StockDelta delta, int sequence) {
+        lastDeltaBase = this.stock;
+        lastDelta = delta;
+        this.stock = stock;
+        this.stockSequence = sequence;
+        stockVersion++;
+    }
+
+    /**
+     * @return the delta that made the stock shown, or {@code null} if it came whole
+     */
+    @Nullable
+    public StockDelta getLastDelta() {
+        return lastDelta;
+    }
+
+    /**
+     * @return the list {@link #getLastDelta()} was applied to
+     */
+    public List<BigItemStack> getLastDeltaBase() {
+        return lastDeltaBase;
     }
 
     /**
